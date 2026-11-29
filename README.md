@@ -18,6 +18,9 @@ To access datasets and pre-trained models for our open-source platforms, see:
 To use the Docker image for running ROS packages and Physical AI tools with the AI Worker, visit:
   - [Docker Images](https://hub.docker.com/r/robotis/ros/tags)
 
+機材構成・接続先・校正・実機操作の注意を別agentへ共有する場合は、
+[ハードウェア引き継ぎ](HARDWARE_HANDOFF.md)を参照してください。
+
 ## Sharpa Wave hands (branch `devel/sharpa`)
 
 ContactGlove 3 Proで操作するブランチは`devel/contactgrove_sharpa`です。
