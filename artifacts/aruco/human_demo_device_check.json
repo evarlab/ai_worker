@@ -1,0 +1,126 @@
+{
+  "quest_model": "Quest Pro",
+  "usb_authorized": true,
+  "terminal_started": true,
+  "pedal_hardware_roundtrip": "follow-start -> record start -> success save",
+  "recording": "/home/koki/human_demos/20261123-164330-1795419810047495150",
+  "quality": {
+    "frames": 168,
+    "trim_start_s": 0.0,
+    "trim_end_s": 0.0,
+    "duration_s": 3.722316023,
+    "source_duration_s": 3.722316023,
+    "max_xr_gap_s": 0.025796905,
+    "valid_counts": {
+      "pose_valid": [
+        168,
+        168
+      ],
+      "head_valid": [
+        168,
+        168
+      ],
+      "task_valid": [
+        0,
+        0
+      ],
+      "delta_valid": [
+        167,
+        167
+      ],
+      "glove_valid": [
+        168,
+        168
+      ]
+    },
+    "image_matches": 0,
+    "matching": "Causal PC arrival time, approximate; not exposure-synchronized",
+    "side_order": [
+      "left",
+      "right"
+    ],
+    "matrices": "row-major 4x4 in NPZ; T_parent_child",
+    "action_note": "delta_prev_controller is previous-to-current local SE(3), NOT a future action label or robot joint command",
+    "limitations": [
+      "Controller grip poses are not anatomical wrists without mount calibration.",
+      "Head-relative poses are not camera-relative poses without camera extrinsics.",
+      "No metric depth is inferred from RGB.",
+      "Human samples are not a deployable robot policy."
+    ]
+  },
+  "simulation": {
+    "table_height_m": 0.7,
+    "detected_marker_ids": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ]
+  },
+  "unverified": [
+    "real camera ArUco detection and XR overlay (Quest Pro camera unsupported)",
+    "T_robot_base_board and T_xr_world_board calibration"
+  ],
+  "current_status": {
+    "recording": false,
+    "following": true,
+    "xr_rate_hz": 44.91433789059456,
+    "tracking": {
+      "left": {
+        "tracked": true,
+        "behind_head": true,
+        "head_relative_position_m": [
+          -0.022809382211542155,
+          0.9653289736017835,
+          0.3923729037284289
+        ],
+        "profiles": [
+          "meta-fixed-hand",
+          "generic-fixed-hand",
+          "generic-hand-select",
+          "generic-trigger"
+        ],
+        "emulated_position": false
+      },
+      "right": {
+        "tracked": true,
+        "behind_head": true,
+        "head_relative_position_m": [
+          -0.022809382211542155,
+          0.9653289736017835,
+          0.3923729037284289
+        ],
+        "profiles": [
+          "meta-fixed-hand",
+          "generic-fixed-hand",
+          "generic-hand-select",
+          "generic-trigger"
+        ],
+        "emulated_position": false
+      }
+    },
+    "ages_s": {
+      "client_connect": 177.351692363,
+      "glove_left": 0.003880197,
+      "glove_right": 0.003810939,
+      "glove_duplicate_left": 0.021032774,
+      "glove_duplicate_right": 0.013907517,
+      "capabilities": 103.948493031,
+      "glove_skipped_right": 0.671511237,
+      "clock_sync": 0.372538288,
+      "follow_stop": 178.446917809,
+      "client_disconnect": 178.446912735,
+      "glove_skipped_left": 0.863476621,
+      "reference": 103.948600103,
+      "xr": 0.007064224,
+      "follow_start": 106.724130453,
+      "episode_start": 103.950274609,
+      "episode_end": 100.221312417
+    }
+  }
+}

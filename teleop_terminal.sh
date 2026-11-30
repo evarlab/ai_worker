@@ -34,7 +34,7 @@ case "${1:-}" in
         remote_run ai_worker /workspace/contactgrove_sharpa/install \
             env RCUTILS_COLORIZED_OUTPUT=0 ros2 launch ffw_bringup ffw_sg2_sharpa_follower_ai.launch.py \
             hands:=both init_position:=false startup_head_down:=true hand_speed_coeff:=0.5 \
-            launch_cameras:=false launch_lidar:=false ;;
+            launch_cameras:=false launch_lidar:=false left_hand_tactile:=true right_hand_tactile:=true ;;
     vuer)
         exec 9<&0
         remote_run robotis-applications /workspace/sharpa_vr/install \
@@ -49,7 +49,8 @@ case "${1:-}" in
         }
         trap cleanup_vuer EXIT
         trap 'exit 130' INT TERM HUP
-        wait "$vuer_pid" ;;
+        wait "$vuer_pid"
+        exit $? ;;
     glove)
         source /opt/ros/jazzy/setup.bash
         exec ros2 launch contact_glove contact_glove.launch.xml ;;

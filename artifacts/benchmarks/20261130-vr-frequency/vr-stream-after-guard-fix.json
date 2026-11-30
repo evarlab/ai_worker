@@ -1,0 +1,28 @@
+{
+  "left": {
+    "frames": 455,
+    "hz": 30.3,
+    "max_gap_s": 0.0401,
+    "gaps_over_0_3_s": 0
+  },
+  "right": {
+    "frames": 455,
+    "hz": 30.3,
+    "max_gap_s": 0.0393,
+    "gaps_over_0_3_s": 0
+  },
+  "session": {
+    "frames": 455,
+    "hz": 30.3,
+    "max_gap_s": 0.0397,
+    "gaps_over_0_3_s": 0
+  },
+  "validation": {
+    "frames": 138,
+    "hz": 9.2,
+    "max_gap_s": 0.1219,
+    "gaps_over_0_3_s": 0
+  },
+  "all_validation_valid": true,
+  "last_validation_reason": ""
+}

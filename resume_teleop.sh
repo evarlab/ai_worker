@@ -66,10 +66,19 @@ try:
         raise RuntimeError('腕ブリッジのサービスがありません。起動手順を確認してください')
     # Always discard the previous relative reference, including when already
     # following. A second press of Enter must mean "use this VR pose now".
-    stop_future = client.call_async(SetBool.Request(data=False))
-    rclpy.spin_until_future_complete(node, stop_future, timeout_sec=10)
-    if not stop_future.done() or not stop_future.result().success:
-        raise RuntimeError('基準を取り直すための保持切替に失敗しました')
+    # A just-restarted DDS service may be discovered before its response path
+    # is matched. Retrying the idempotent disabled request never starts motion.
+    for attempt in range(3):
+        stop_future = client.call_async(SetBool.Request(data=False))
+        rclpy.spin_until_future_complete(node, stop_future, timeout_sec=3)
+        if stop_future.done() and stop_future.result().success:
+            break
+        if not stop_future.done():
+            stop_future.cancel()
+        if attempt == 2:
+            raise RuntimeError('腕ブリッジの保持応答を確認できません。追従は開始しません')
+        print('腕ブリッジとの接続確認を再試行しています（追従停止のまま）。', flush=True)
+        rclpy.spin_once(node, timeout_sec=.2)
 finally:
     node.destroy_node()
     rclpy.try_shutdown()
@@ -85,19 +94,49 @@ if [[ "$hand_status" -ne 0 ]]; then
     exit "$hand_status"
 fi
 [[ "$(cat "$AI_WORKER_OPERATION_FILE" 2>/dev/null || true)" == "$AI_WORKER_OPERATION_TOKEN" ]] || exit 130
+/usr/bin/python3 - <<'PY'
+import json
+import time
+import rclpy
+from std_srvs.srv import Trigger
+rclpy.init(domain_id=0)
+node = rclpy.create_node('check_vr_before_initial_pose')
+client = node.create_client(Trigger, '/sharpa_vr_bridge/status')
+try:
+    if not client.wait_for_service(timeout_sec=5):
+        raise RuntimeError('腕ブリッジの状態確認ができません。修正版を起動してください')
+    end = time.monotonic()+3
+    while True:
+        future = client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(node, future, timeout_sec=2)
+        if not future.done():
+            raise RuntimeError('Questの準備確認に応答がありません')
+        result = future.result()
+        if result.success:
+            print('Questの現在のセッション・左右追跡を確認しました。', flush=True)
+            break
+        if time.monotonic() >= end:
+            raise RuntimeError('追従は開始しません: '+json.loads(result.message)['reason'])
+        rclpy.spin_once(node, timeout_sec=.1)
+finally:
+    node.destroy_node()
+    rclpy.try_shutdown()
+PY
+[[ "$(cat "$AI_WORKER_OPERATION_FILE" 2>/dev/null || true)" == "$AI_WORKER_OPERATION_TOKEN" ]] || exit 130
 if [[ "$KEEP_CURRENT_POSE" == true ]]; then
     echo '現在の腕姿勢を保持し、この姿勢でVR基準を登録します。'
 else
     /usr/bin/python3 -m ffw_teleop.initialize_arms \
-        --target-file "$REPO_DIR/ffw_teleop/config/teleop_start_pose.json" \
-        --minimum-duration 5 --maximum-speed 0.1
+        --target-file "${AI_WORKER_START_POSE_FILE:-$REPO_DIR/ffw_teleop/config/teleop_start_pose.json}" \
+        --minimum-duration 3 --maximum-speed 0.13
 fi
 /usr/bin/python3 - <<'PY'
 import os
+import json
 from pathlib import Path
 import rclpy
 import time
-from std_srvs.srv import SetBool
+from std_srvs.srv import SetBool, Trigger
 rclpy.init(domain_id=0)
 node = rclpy.create_node('start_vr_after_initial_pose')
 client = node.create_client(SetBool, '/sharpa_vr_bridge/enable')
@@ -127,6 +166,26 @@ try:
     success = result.success
     if success:
         print('今のVRの位置・向きを、開始時のロボット姿勢へ合わせて登録しました。', flush=True)
+        print('左右の腕IKの出力を待っています。開始完了まで両手を開始姿勢で保持してください。', flush=True)
+        status = node.create_client(Trigger, '/sharpa_vr_bridge/status')
+        if not status.wait_for_service(timeout_sec=3):
+            raise RuntimeError('腕の出力状態を確認できません。指も開始しません')
+        deadline = time.monotonic()+7
+        while True:
+            check_cancelled()
+            future = status.call_async(Trigger.Request())
+            rclpy.spin_until_future_complete(node, future, timeout_sec=2)
+            if not future.done():
+                raise RuntimeError('腕の出力確認に応答がありません')
+            state = json.loads(future.result().message)
+            if not state['active']:
+                raise RuntimeError('腕が停止しました。指も開始しません: '+state['last_stop_reason'])
+            if state.get('arm_output_ready'):
+                print('左右の腕IKから実際の出力を確認しました。', flush=True)
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError('左右の腕IK出力がありません。指も開始しません')
+            rclpy.spin_once(node, timeout_sec=.1)
 finally:
     node.destroy_node()
     rclpy.try_shutdown()
@@ -139,6 +198,8 @@ import os
 from pathlib import Path
 import rclpy
 from std_srvs.srv import SetBool
+from rcl_interfaces.srv import SetParameters
+from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
 rclpy.init(domain_id=0)
 node = rclpy.create_node('resume_fingers_once')
 client = node.create_client(SetBool, '/contactglove_sharpa/enable')
@@ -149,6 +210,15 @@ try:
         raise RuntimeError('8番で停止されました。指の追従は開始しません')
     if not client.wait_for_service(timeout_sec=8):
         raise RuntimeError('指ブリッジのサービスがありません')
+    coupling = node.create_client(SetParameters, '/contactglove_sharpa/set_parameters')
+    if not coupling.wait_for_service(timeout_sec=3):
+        raise RuntimeError('腕停止時の指停止設定を確認できません')
+    request = SetParameters.Request(parameters=[Parameter(name='require_arm_following',
+        value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=True))])
+    future = coupling.call_async(request)
+    rclpy.spin_until_future_complete(node, future, timeout_sec=3)
+    if not future.done() or not all(r.successful for r in future.result().results):
+        raise RuntimeError('腕停止時の指停止設定に失敗しました')
     import time
     deadline = time.monotonic()+8.
     while True:

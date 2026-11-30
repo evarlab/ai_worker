@@ -5,20 +5,22 @@ sharpa_vr_bridge:
     squeeze_threshold: 0.8
     timeout: 0.3
     feedback_timeout: 0.5
-    rate: 50.0
+    rate: 100.0
     relative_pose: true  # anchor current VR pose to the measured robot wrists on activation
     position_scale: 1.0
-    trajectory_time: 0.1
+    trajectory_time: 0.04
     max_pose_step_m: 0.15
     max_pose_step_deg: 45.0
-    goal_speed_mps: 0.15
-    goal_speed_radps: 0.8
+    goal_speed_mps: 0.35
+    goal_speed_radps: 1.6
     ik_timeout: 1.0
     startup_grace: 4.0
     calibration_file: '~/.config/ai_worker/vr_mount_calibration.yaml'
     motion_calibration_file: '~/.config/ai_worker/vr_motion_calibration.yaml'
     world_reference_required: true
     use_headset_heading: true  # capture Quest horizontal heading on every physical activation
+    require_input_session: true  # valid paired input from one current browser connection
+    require_physical_controllers: true  # reject hand tracking, missing/emulated poses and hidden XR
     position_y_sign: 1.0  # reverse the previous mirror: lateral translation, roll and yaw; preserve X/Z and pitch
     # Controller-frame transform to the wrist. Measure after mounting on the glove.
     left_mount_xyz: [0.0, 0.0, 0.0]
@@ -27,9 +29,9 @@ sharpa_vr_bridge:
     right_mount_rpy_deg: [0.0, 0.0, 0.0]
 vr_controller:
   ros__parameters:
-    control_frequency: 30.0
-    time_step: 0.03333333333333333
-    trajectory_time: 0.05
+    control_frequency: 50.0
+    time_step: 0.02
+    trajectory_time: 0.02
     kp_position: 20.0
     kp_orientation: 20.0
     weight_position: 10.0

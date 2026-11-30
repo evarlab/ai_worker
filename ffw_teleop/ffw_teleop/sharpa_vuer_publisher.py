@@ -3,6 +3,62 @@ from .teleop_recording import SessionRecorder
 
 
 class WorldReferenceMixin:
+    def matrix_to_pose(self, matrix):
+        """Convert all valid rotations, including float32 rotations near pi.
+
+        The upstream trace <= -1 fallback replaces a valid 180-degree rotation
+        with identity. Float32 rounding can cross that boundary during smooth
+        wrist motion; use the stable rotation-matrix conversion instead.
+        """
+        import numpy as np
+        from scipy.spatial.transform import Rotation
+        matrix = np.asarray(matrix, dtype=float)
+        if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+            raise ValueError('Pose requires a finite 4x4 matrix')
+        return matrix[:3, 3].copy(), Rotation.from_matrix(matrix[:3, :3]).as_quat()
+
+    def _should_publish_pose_pair(self, left_pose_key, right_pose_key, now_sec):
+        """Keep cadence through arrival jitter instead of dropping every early frame.
+
+        Rate limiting against the last actual send can halve the output when
+        stream FPS and publish Hz are equal. Track the nominal deadline and
+        reset after long gaps; never emit more than one pair per input event.
+        """
+        period = self.pose_min_period
+        if period <= 0:
+            return True
+        if not hasattr(self, 'pair_publish_deadlines'):
+            self.pair_publish_deadlines = {}
+        key = (left_pose_key, right_pose_key)
+        deadline = self.pair_publish_deadlines.get(key, now_sec)
+        if now_sec < deadline-2*period:  # clock reset
+            deadline = now_sec
+        if now_sec+1e-6 < deadline:
+            return False
+        self.pair_publish_deadlines[key] = (now_sec+period if now_sec-deadline > 2*period
+                                            else deadline+period)
+        return True
+
+    @staticmethod
+    def valid_controller_pair(data):
+        import numpy as np
+        if not isinstance(data, dict):
+            return False
+        for side in ('left', 'right'):
+            try:
+                matrix = np.asarray(data.get(side), dtype=float).reshape(4, 4, order='F')
+            except (ValueError, TypeError):
+                return False
+            if (not np.isfinite(matrix).all()
+                    or not np.allclose(matrix[3], [0., 0., 0., 1.], atol=.001)
+                    or not np.allclose(matrix[:3, :3].T @ matrix[:3, :3], np.eye(3), atol=.02)
+                    or abs(np.linalg.det(matrix[:3, :3])-1.) > .02):
+                return False
+        return True
+
+    def owns_session(self, session):
+        return self.input_owner is None or session.CURRENT_WS_ID == self.input_owner
+
     async def on_camera_move(self, event, session):
         import numpy as np
         import time
@@ -10,6 +66,8 @@ class WorldReferenceMixin:
         from geometry_msgs.msg import PoseStamped
         from robotis_vuer.vr_publisher_sg2 import VR_HEAD_TO_ROS
         from .vr_pose_math import camera_to_head_bone
+        if not self.owns_session(session):
+            return
         camera = event.value.get('camera') if isinstance(event.value, dict) else None
         if not isinstance(camera, dict):
             return
@@ -36,6 +94,8 @@ class WorldReferenceMixin:
         from scipy.spatial.transform import Rotation
         from geometry_msgs.msg import PoseStamped
         from robotis_vuer.vr_publisher_sg2 import BODY_HEAD_INDEX, VR_HEAD_TO_ROS
+        if not self.owns_session(session):
+            return
         if isinstance(event.value, dict):
             body = event.value.get('body')
             if isinstance(body, (list, tuple, np.ndarray)):
@@ -57,15 +117,35 @@ class WorldReferenceMixin:
         return await super().on_body_tracking_move(event, session)
 
     async def on_controller_move(self, event, session):
+        import time
+        from std_msgs.msg import String
+        now = time.monotonic()
+        owner = session.CURRENT_WS_ID
+        if not self.owns_session(session) and now-self.input_owner_seen < .5:
+            return
+        if not self.valid_controller_pair(event.value):
+            if self.owns_session(session):
+                self.session_pub.publish(String(data=''))
+                self.pending_controller_pose_frame = False
+            return
+        if owner != self.input_owner:
+            self.input_owner = owner
+            self.get_logger().info(f'VR input session selected: {owner}')
+        self.input_owner_seen = now
+        self.session_pub.publish(String(data=f'{self.input_generation}:{owner}'))
         if isinstance(event.value, dict):
             data = event.value
             self.recording.record('controller_input', {
                 'left': data.get('left'), 'right': data.get('right'),
-                'leftState': data.get('leftState'), 'rightState': data.get('rightState')}, every=.05)
+                'leftState': data.get('leftState'), 'rightState': data.get('rightState'),
+                'session': str(owner)}, every=.05)
         return await super().on_controller_move(event, session)
 
     def _publish_synced_pose_frame_if_ready(self):
         import numpy as np
+        import time
+        if time.monotonic()-self.input_owner_seen > .15:
+            return
         # Never subtract the moving neck-mounted headset transform.
         self.head_inverse_matrix = np.eye(4)
         # World-space controller poses do not require BODY_MOVE frames. Neck
@@ -97,11 +177,17 @@ def main(args=None):
     class WorldTrajectoryPublisher(WorldReferenceMixin, official.VRTrajectoryPublisher):
         def __init__(self):
             import math
+            import uuid
             self.recording = SessionRecorder('vuer-input')
             from geometry_msgs.msg import PoseStamped
             self.headset_pose_pub = None
             self.camera_seen = -math.inf
+            self.input_owner = None
+            self.input_owner_seen = -math.inf
+            self.input_generation = uuid.uuid4().hex
             super().__init__()
+            from std_msgs.msg import String
+            self.session_pub = self.create_publisher(String, '/vr/input/session', 1)
             self.headset_pose_pub = self.create_publisher(PoseStamped, '/vr/input/headset_pose', 10)
             self.vuer.add_handler('CAMERA_MOVE')(self.on_camera_move)
 

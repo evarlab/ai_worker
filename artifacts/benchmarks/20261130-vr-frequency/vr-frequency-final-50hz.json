@@ -1,0 +1,27 @@
+[
+  {
+    "requested_hz": 50.0,
+    "duration_s": 6.000301535999824,
+    "node_cpu_percent": 51.99738681932953,
+    "errors": [],
+    "log": "/tmp/vr-frequency-final-50hz.50hz.log",
+    "sides": {
+      "left": {
+        "frames": 300,
+        "hz": 49.997487326278396,
+        "interval_ms_p50": 20.009855999887805,
+        "interval_ms_p95": 20.78219199920568,
+        "interval_ms_max": 22.625183999480214,
+        "gaps_over_2_periods": 0
+      },
+      "right": {
+        "frames": 300,
+        "hz": 49.997487326278396,
+        "interval_ms_p50": 20.032192000144278,
+        "interval_ms_p95": 20.89152960015781,
+        "interval_ms_max": 22.69081600024947,
+        "gaps_over_2_periods": 0
+      }
+    }
+  }
+]

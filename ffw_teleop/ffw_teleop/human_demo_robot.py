@@ -134,6 +134,16 @@ def recorded_finger_targets(values, config, side, current, limits):
         if not np.isfinite([value, low, high]).all() or low > high:
             raise ValueError('Invalid hand target/limits: '+name)
         result[name] = float(np.clip(value, low, high))
+    if config.get(side+'_fixed_reference_enabled', False):
+        values = config[side+'_fixed_reference']
+        if len(values) != 2 or not np.isfinite(values).all():
+            raise ValueError('Invalid fixed CMC reference')
+        pairs=list(zip(('thumb_CMC_AA', 'pinky_CMC'), values))
+        if config.get(side+'_fixed_thumb_only',False):pairs=pairs[:1]
+        for suffix, value in pairs:
+            name = side+'_'+suffix
+            low, high = limits[name]
+            result[name] = float(np.clip(value, low, high))
     return result
 
 

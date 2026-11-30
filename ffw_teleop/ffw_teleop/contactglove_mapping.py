@@ -10,6 +10,16 @@ FLEXION = (
     ('pinky_MCP_FE', 16, 1.2), ('pinky_PIP', 17, 1.2), ('pinky_DIP', 18, 1.0),
 )
 
+# Mechanical limits of the official Wave URDF, in FLEXION order. The third
+# FLEXION entry above remains the conservative default, not the hardware limit.
+URDF_FLEXION_LIMITS = (
+    (-.1745, 1.9199), (-.5236, 1.3963), (0., 1.7453),
+    (-.17453293, 1.5708), (0., 1.7453), (0., 1.3963),
+    (-.17453293, 1.5708), (0., 1.7453), (0., 1.3963),
+    (-.17453293, 1.5708), (0., 1.7453), (0., 1.3963),
+    (-.17453293, 1.5708), (0., 1.7453), (0., 1.3963),
+)
+
 # SDK V2 calls these MCP tilt angles. CMC abduction and pinky CMC remain held.
 ABDUCTION = (
     ('thumb_MCP_AA', 3, 0.3491), ('index_MCP_AA', 7, 0.3491),

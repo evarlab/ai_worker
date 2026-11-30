@@ -21,11 +21,15 @@ def generate_launch_description():
     ]
     return LaunchDescription([
         DeclareLaunchArgument('squeeze_threshold', default_value='0.0'),
+        DeclareLaunchArgument('stream_fps', default_value='90'),
+        DeclareLaunchArgument('pose_publish_hz', default_value='90.0'),
         Node(package='ffw_teleop', executable='sharpa_vuer_publisher', output='screen',
              parameters=[{'reactivate_topic': '/vr/input/activate',
                           'goal_pose_squeeze_threshold': ParameterValue(
                               LaunchConfiguration('squeeze_threshold'), value_type=float),
                           'goal_pose_position_scale': 1.0,
+                          'stream_fps': ParameterValue(LaunchConfiguration('stream_fps'), value_type=int),
+                          'pose_publish_hz': ParameterValue(LaunchConfiguration('pose_publish_hz'), value_type=float),
                           'controller_back_offset_m': 0.0,
                           'apply_lift_to_arm_z': False}],
              remappings=remaps),

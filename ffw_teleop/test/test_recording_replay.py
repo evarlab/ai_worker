@@ -69,3 +69,32 @@ def test_lift_bounds_freshness_and_measured_relative_steps():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_lift_legacy_input_and_zero_timestamp_do_not_schedule_in_pc_clock():
+    from trajectory_msgs.msg import JointTrajectory
+    from rclpy.node import Node
+    rclpy.init(domain_id=91)
+    controller=Node('lift_controller')
+    received=[]
+    controller.create_subscription(JointTrajectory,'/leader/joystick_controller_right/joint_trajectory',received.append,1)
+    node=LiftKeyboard(dry_run=False)
+    try:
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            rclpy.spin_once(node,timeout_sec=.02)
+            if ('lift_controller','/') in node.get_node_names_and_namespaces():break
+        node.on_joints(JointState(name=['lift_joint'],position=[-.2]))
+        assert node.command(-1) is None  # discover input; never queue motion
+        assert node.pub.topic_name=='/leader/joystick_controller_right/joint_trajectory'
+        end=time.monotonic()+.3
+        while time.monotonic()<end:rclpy.spin_once(node,timeout_sec=.02)
+        node.on_joints(JointState(name=['lift_joint'],position=[-.2]))
+        assert abs(node.command(-1)+.21)<1e-12
+        deadline=time.monotonic()+2
+        while not received and time.monotonic()<deadline:rclpy.spin_once(controller,timeout_sec=.02)
+        assert received
+        assert received[-1].header.stamp.sec==0 and received[-1].header.stamp.nanosec==0
+        assert received[-1].joint_names==['lift_joint']
+    finally:
+        node.destroy_node();controller.destroy_node();rclpy.shutdown()

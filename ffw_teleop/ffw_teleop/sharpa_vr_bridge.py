@@ -9,7 +9,7 @@ import rclpy
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.parameter import Parameter
 from scipy.spatial.transform import Rotation
@@ -38,7 +38,8 @@ class SharpaVRBridge(Node):
                         calibration_file='',
                         motion_calibration_file='', world_reference_required=False,
                         preserve_orientation_reference=False,
-                        use_headset_heading=False, position_y_sign=1.0,
+                        use_headset_heading=False, require_input_session=False,
+                        require_physical_controllers=False, position_y_sign=1.0,
                         left_axes_rpy_deg=[0.0]*3, right_axes_rpy_deg=[0.0]*3,
                         left_position_scale=1.0, right_position_scale=1.0,
                         left_mount_xyz=[0.0]*3, right_mount_xyz=[0.0]*3,
@@ -86,35 +87,43 @@ class SharpaVRBridge(Node):
         self.active = False
         self.filtered_goals = {}
         self.last_ik = {}
+        self.last_ik_received = {}
         self.armed_at = 0.0
         self.last_tick = time.monotonic()
         self.last_stop_reason = ''
         self.wait_reason = ''
         self.world_reference_seen = -math.inf
+        self.input_session = ''
+        self.input_session_seen = -math.inf
+        self.controller_validation = (False, -math.inf, 'Quest physical controllers not verified')
+        self.create_subscription(String, '/vr/input/controller_validation', self.on_controller_validation, 1)
+        self.create_subscription(String, '/vr/input/session', self.on_input_session, 1)
         self.create_subscription(String, '/vr/input/reference_frame', self.on_reference_frame, 10)
         self.create_subscription(PoseStamped, '/vr/input/headset_pose', self.on_headset_pose, 10)
         self.model_state_pub = self.create_publisher(JointState, '/vr/model/joint_states', 10)
         self.goal_pubs = {}
         self.arm_pubs = {}
+        latest_sensor = QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability)
         for side, short in (('left', 'l'), ('right', 'r')):
-            self.goal_pubs[side] = self.create_publisher(PoseStamped, f'/vr/{side}/goal_pose', 10)
+            self.goal_pubs[side] = self.create_publisher(PoseStamped, f'/vr/{side}/goal_pose', 1)
             output = f'/vr/preview/{side}/joint_trajectory' if self.p['dry_run'] else \
                 f'/arm_{short}_controller/joint_trajectory'
             self.arm_pubs[side] = self.create_publisher(JointTrajectory, output, 1)
             self.create_subscription(PoseStamped, f'/vr/raw/{side}/wrist_pose',
-                                     lambda m, s=side: self.on_pose(m, s, 'vr'), qos_profile_sensor_data)
+                                     lambda m, s=side: self.on_pose(m, s, 'vr'), latest_sensor)
             self.create_subscription(PoseStamped, f'/vr/state/{side}/wrist_pose',
                                      lambda m, s=side: self.on_pose(m, s, 'robot'), qos_profile_sensor_data)
             self.create_subscription(Float32, f'/vr/input/{side}/squeeze',
                                      lambda m, s=side: self.on_grip(m, s), qos_profile_sensor_data)
             self.create_subscription(JointTrajectory, f'/vr/ik/{side}/joint_trajectory',
-                                     lambda m, s=side: self.on_trajectory(m, s), 10)
+                                     lambda m, s=side: self.on_trajectory(m, s), 1)
         self.control_pub = self.create_publisher(Bool, '/vr/control/reactivate', 10)
         self.active_pub = self.create_publisher(Bool, '/vr/active', 10)
         self.create_subscription(Bool, '/vr/input/activate', self.on_request, 10)
         self.create_subscription(Bool, '/vr/reference_diverged', self.on_divergence, 10)
         self.create_subscription(JointState, '/joint_states', self.on_joints, qos_profile_sensor_data)
         self.create_service(SetBool, '~/enable', self.on_enable)
+        self.create_service(Trigger, '~/status', self.on_status)
         self.create_service(Trigger, '~/calibrate_mount', self.on_calibrate_mount)
         self.create_timer(1.0 / self.p['rate'], self.tick)
         self.get_logger().info(f'VR arms ready; dry_run={self.p["dry_run"]}; awaiting explicit activation')
@@ -136,6 +145,38 @@ class SharpaVRBridge(Node):
             self.world_reference_seen = -math.inf
             if self.p['world_reference_required']:
                 self.stop('VR reference frame changed; recalibrate')
+
+    def on_input_session(self, msg):
+        if msg.data != self.input_session or not msg.data:
+            if self.p['require_input_session']:
+                self.stop('VR input session changed/lost; register a new reference')
+                for side in SIDES:
+                    self.poses.pop(('vr', side), None)
+                self.headset_pose = None
+                self.heading_registered = False
+            self.input_session = msg.data
+        self.input_session_seen = time.monotonic() if msg.data else -math.inf
+
+    def on_controller_validation(self, msg):
+        import json
+        try:
+            state = json.loads(msg.data)
+            valid, reason = state.get('valid') is True, str(state.get('reason', 'Unknown controller state'))
+        except (ValueError, AttributeError):
+            valid, reason = False, 'Invalid Quest controller validation'
+        self.controller_validation = (valid, time.monotonic(), reason)
+        if self.p['require_physical_controllers'] and not valid and self.active:
+            self.stop(reason)
+
+    def on_status(self, request, response):
+        import json
+        response.success = self.ready(time.monotonic())
+        response.message = json.dumps(dict(active=self.active, ready=response.success,
+            reason=self.wait_reason, input_session=self.input_session,
+            arm_output_ready=self.active and all(time.monotonic()-self.last_ik_received.get(s, -math.inf)
+                < self.p['ik_timeout'] for s in SIDES),
+            last_stop_reason=self.last_stop_reason))
+        return response
 
     def on_headset_pose(self, msg):
         self.recording.record('headset_pose', msg, every=.05)
@@ -206,6 +247,15 @@ class SharpaVRBridge(Node):
         return now - stamp <= self.p['timeout'] and value >= self.p['squeeze_threshold']
 
     def ready(self, now):
+        if self.p['require_physical_controllers']:
+            valid, stamp, reason = self.controller_validation
+            if not valid or now-stamp > 1.:
+                self.wait_reason = reason if now-stamp <= 1. else 'Quest controller verification missing/stale'
+                return False
+        if self.p['require_input_session'] and (not self.input_session
+                or now-self.input_session_seen > self.p['timeout']):
+            self.wait_reason = 'Fresh VR session missing; open one teleop page and Enter VR'
+            return False
         needs_heading = self.p['use_headset_heading'] and (not self.heading_registered
             or (not self.active and not self.p['preserve_orientation_reference']))
         if needs_heading and (self.headset_pose is None or now-self.headset_pose[1] > 2.):
@@ -262,6 +312,7 @@ class SharpaVRBridge(Node):
         self.armed_at = time.monotonic()
         self.last_tick = self.armed_at
         self.last_ik = {s: self.armed_at + self.p['startup_grace'] for s in SIDES}
+        self.last_ik_received.clear()
         self.filtered_goals = {s: self.anchors[s][1].copy() for s in SIDES}
         self.last_stop_reason = ''
         self.publish_goals(0.0)
@@ -369,6 +420,7 @@ class SharpaVRBridge(Node):
             return
         positions = dict(zip(msg.joint_names, msg.points[0].positions))
         self.last_ik[side] = time.monotonic()
+        self.last_ik_received[side] = self.last_ik[side]
         self.publish_arm(side, [positions[n] for n in expected])
 
     def publish_goals(self, dt):

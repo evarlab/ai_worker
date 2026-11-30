@@ -45,4 +45,8 @@ done
 export PYTHONPATH="$REPO_DIR/ffw_teleop${PYTHONPATH:+:$PYTHONPATH}"
 PYTHON_BIN="$HOME/.local/share/ai_worker/human-demo-venv/bin/python"
 [[ -x "$PYTHON_BIN" ]] || PYTHON_BIN=/usr/bin/python3
-exec "$PYTHON_BIN" -m ffw_teleop.quest_browser --adb "$ADB_BIN"
+"$PYTHON_BIN" -m ffw_teleop.quest_browser --adb "$ADB_BIN"
+set +u  # ROS setup reads optional environment variables before defining them.
+source /opt/ros/jazzy/setup.bash
+set -u
+exec "$PYTHON_BIN" -m ffw_teleop.quest_input_guard --adb "$ADB_BIN"

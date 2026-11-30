@@ -136,3 +136,43 @@ def test_human_pedals_only_use_collector_and_dry_run_is_inert():
     for action in ('teleop','record','home'):manager.press(action)
     manager.shutdown()
     assert not calls
+
+
+def test_usb_reconnect_stops_and_requires_release_before_start(monkeypatch, tmp_path):
+    import errno
+    import sys
+    from ffw_teleop import foot_pedal as module
+    events = []
+    handlers = {}
+    class Device:
+        info = SimpleNamespace(vendor=0x3553, product=0xb001)
+        path = '/dev/input/event99'
+        def capabilities(self):return {1: []}
+        def grab(self):events.append('grab')
+        def active_keys(self):return [30]
+        def ungrab(self):raise OSError(errno.ENODEV, 'unplugged')
+        def close(self):events.append('close')
+        def read(self):
+            if events.count('grab') == 1:raise OSError(errno.ENODEV, 'unplugged')
+            return [SimpleNamespace(type=1, code=30, value=v) for v in [1, 0, 1]]
+    fake = SimpleNamespace(list_devices=lambda:['pedal'], InputDevice=lambda _:Device(),
+        ecodes=SimpleNamespace(EV_KEY=1, EV_SYN=0, SYN_DROPPED=3))
+    class Manager:
+        def __init__(self,*_):events.append('manager')
+        def press(self, action):events.append(action)
+        def poll(self):
+            if events.count('manager') == 2:handlers[signal.SIGTERM](None, None)
+        def shutdown(self):events.append('stop')
+    def on_signal(sig, handler):
+        old=handlers.get(sig);handlers[sig]=handler;return old
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    monkeypatch.setitem(sys.modules, 'evdev', fake)
+    monkeypatch.setattr(module, 'PedalActions', Manager)
+    monkeypatch.setattr(module.signal, 'signal', on_signal)
+    monkeypatch.setattr(module.select, 'select', lambda devices,*_: (devices,[],[]))
+    assert module.main([]) == 0
+    assert events.count('manager') == 2
+    assert events.count('stop') == 2
+    assert events.count('teleop') == 1
+    assert events.index('stop') < events.index('grab', events.index('grab')+1)
+    assert events.count('close') == 2

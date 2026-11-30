@@ -72,10 +72,24 @@ class LiftKeyboard(Node):
         msg = JointTrajectory(joint_names=['lift_joint'], points=[JointTrajectoryPoint(
             positions=[target], velocities=[0.], time_from_start=Duration(sec=ns//1_000_000_000,
                                                                          nanosec=ns%1_000_000_000))])
-        msg.header.stamp = self.get_clock().now().to_msg()
+        # Start on receipt: PC and robot wall clocks may differ.
+        # A PC timestamp can otherwise schedule lift motion days in the future.
         if not self.dry_run:
             if self.pub.get_subscription_count() == 0:
-                print('lift_controllerの受信先がありません。', flush=True)
+                # Older SG2 bringup remaps lift input to the leader joystick
+                # topic. Resolve the actual controller, not a hard-coded alias.
+                try:
+                    topics=[name for name,types in self.get_subscriber_names_and_types_by_node('lift_controller','/')
+                            if 'trajectory_msgs/msg/JointTrajectory' in types]
+                except Exception:
+                    topics=[]
+                if len(topics)!=1:
+                    print('lift_controllerの受信先を確認できません。',flush=True)
+                    return None
+                if topics[0]!=self.pub.topic_name:
+                    self.destroy_publisher(self.pub)
+                    self.pub=self.create_publisher(JointTrajectory,topics[0],1)
+                    print('lift入力: '+topics[0]+'。接続後にもう一度キーを押してください。',flush=True)
                 return None
             self.pub.publish(msg)
         self.last_command = now

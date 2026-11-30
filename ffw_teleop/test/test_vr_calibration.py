@@ -1,3 +1,4 @@
+import time
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -255,6 +256,7 @@ def test_headset_movement_does_not_change_world_controller_pose():
         pass
 
     publisher = Publisher()
+    publisher.input_owner_seen = time.monotonic()
     publisher.controller = mount_matrix([.5, .2, .3], [10., 20., 30.])
     for head in ([0., 0., 0.], [45., 80., 120.]):
         publisher.pending_body_pose_frame = False

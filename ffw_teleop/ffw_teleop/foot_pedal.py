@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 import fcntl
+import errno
 import os
 from pathlib import Path
 import select
@@ -91,8 +92,10 @@ class PedalActions:
         self.poll()
         if action == 'teleop':
             if self.motion is not None or self.following or self.following_service():
+                print('左ペダル: 腕・指の追従を停止します。', flush=True)
                 self.stop_motion()
             else:
+                print('左ペダル: 基準姿勢へ低速移動 → VR基準登録 → 腕・指の追従を再開します。', flush=True)
                 self.motion = self.launch('resume_teleop.sh')
                 self.motion_kind = 'start'
         elif action == 'home':
@@ -201,49 +204,74 @@ def main(args=None):
         parser.error('フットペダル操作は既に起動しています')
     log_dir = state/'foot-pedal'
     log_dir.mkdir(exist_ok=True)
-    manager = (HumanPedalActions(options.task, options.dry_run) if options.human else
-               PedalActions(options.repo, log_dir, options.dry_run))
-    devices = []
     stopping = [False]
     old = {sig: signal.signal(sig, lambda *_: stopping.__setitem__(0, True))
            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    waiting = False
     try:
-        for path in evdev.list_devices():
-            device = evdev.InputDevice(path)
-            if device.info.vendor == 0x3553 and device.info.product == 0xb001 and evdev.ecodes.EV_KEY in device.capabilities():
-                device.grab()
-                devices.append(device)
-            else:
-                device.close()
-        if not devices:
-            raise RuntimeError('PCsensor FootSwitchが見つかりません。USB接続を確認してください')
-        edges = PedalEdges()
-        # A key already held at launch must be released before its first action.
-        for device in devices:
-            edges.held.update((device.path, code) for code in device.active_keys())
-        print(('左: 頭の基準設定・追従開始/停止 | 中央: 人間データ記録開始/成功保存 | 右: 失敗として保存終了'
-               if options.human else
-               '左: 7番 開始/停止 | 中央: rosbag 開始/保存終了 | 右: 両腕の初期姿勢へ低速移動（再度で中止）'), flush=True)
-        print('終了: Ctrl+C。入力は他のウィンドウへ送られません。', flush=True)
         while not stopping[0]:
-            ready, _, _ = select.select(devices, [], [], .1)
-            for device in ready:
-                for event in device.read():
-                    if event.type == evdev.ecodes.EV_SYN and event.code == evdev.ecodes.SYN_DROPPED:
-                        raise RuntimeError('ペダル入力が欠落しました。再起動してください')
-                    if event.type == evdev.ecodes.EV_KEY:
-                        action = edges.feed(device.path, event.code, event.value)
-                        if action:
-                            manager.press(action)
-            manager.poll()
+            devices = []
+            manager = None
+            try:
+                for path in evdev.list_devices():
+                    device = evdev.InputDevice(path)
+                    # Register immediately so acquisition failures also close it.
+                    devices.append(device)
+                    if device.info.vendor == 0x3553 and device.info.product == 0xb001 and evdev.ecodes.EV_KEY in device.capabilities():
+                        device.grab()
+                    else:
+                        device.close()
+                        devices.remove(device)
+                if not devices:
+                    if not waiting:
+                        print('ペダル未接続。USBの再接続を待っています。', flush=True)
+                    waiting = True
+                    select.select([], [], [], 1.)
+                    continue
+                edges = PedalEdges()
+                for device in devices:
+                    edges.held.update((device.path, code) for code in device.active_keys())
+                manager = (HumanPedalActions(options.task, options.dry_run) if options.human else
+                           PedalActions(options.repo, log_dir, options.dry_run))
+                waiting = False
+                print(('左: 頭の基準設定・追従開始/停止 | 中央: 人間データ記録開始/成功保存 | 右: 失敗として保存終了'
+                       if options.human else
+                       '左: 追従停止 / 基準姿勢へ戻って再開（移動中は中止） | 中央: rosbag 開始/保存終了 | 右: 両腕の初期姿勢へ低速移動（再度で中止）'), flush=True)
+                print('ペダル接続済み。押されているペダルは一度離してください。終了: Ctrl+C。', flush=True)
+                while not stopping[0]:
+                    ready, _, _ = select.select(devices, [], [], .1)
+                    for device in ready:
+                        for event in device.read():
+                            if event.type == evdev.ecodes.EV_SYN and event.code == evdev.ecodes.SYN_DROPPED:
+                                raise OSError(errno.ENODEV, 'ペダル入力が欠落しました')
+                            if event.type == evdev.ecodes.EV_KEY:
+                                action = edges.feed(device.path, event.code, event.value)
+                                if action:
+                                    manager.press(action)
+                    manager.poll()
+            except OSError as error:
+                if error.errno not in (errno.ENODEV, errno.ENOENT):
+                    raise
+                print('ペダル切断。追従と記録を停止して再接続を待ちます。', flush=True)
+                waiting = True
+            finally:
+                try:
+                    if manager is not None:
+                        manager.shutdown()
+                finally:
+                    for device in devices:
+                        try:
+                            device.ungrab()
+                        except OSError:
+                            pass  # Already disconnected or not yet grabbed.
+                        finally:
+                            device.close()
+            if waiting and not stopping[0]:
+                select.select([], [], [], 1.)
     except (OSError, RuntimeError) as error:
         print(str(error), flush=True)
         return 1
     finally:
-        manager.shutdown()
-        for device in devices:
-            device.ungrab()
-            device.close()
         for sig, previous in old.items():
             signal.signal(sig, previous)
         lock.close()

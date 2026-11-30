@@ -45,6 +45,13 @@ def recover_once(side, command):
         command(['ros2', 'control', *args])
 
 
+def wait_for_recovery_diagnostic(diagnostics, side, spin_until, clock):
+    # Hardware stamps may use the controller's steady clock, while the ROS
+    # node uses wall time. Compare local monotonic receipt times only.
+    completed = clock()
+    spin_until(lambda: diagnostics.get(side, {}).get('received', 0) > completed, 6)
+
+
 def main():
     import argparse
     import os
@@ -140,8 +147,7 @@ def main():
             if action == 'ready':continue
             print(side+' hand: 機器の現在エラーなし。過去の停止状態を一度だけ復旧します。',flush=True)
             recover_once(side,command)
-            after = node.get_clock().now().nanoseconds
-            spin_until(lambda:diagnostics.get(side,{}).get('stamp',0)>after,6)
+            wait_for_recovery_diagnostic(diagnostics, side, spin_until, time.monotonic)
             d=diagnostics[side];now=time.monotonic()
             if recovery_action(d,now-d['received'],max(now-feedback[n] for n in names[side])) != 'ready':
                 raise RuntimeError(side+' handは復旧後も停止中です。再試行しません')

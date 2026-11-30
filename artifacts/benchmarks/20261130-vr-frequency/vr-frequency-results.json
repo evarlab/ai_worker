@@ -1,0 +1,77 @@
+[
+  {
+    "requested_hz": 30.0,
+    "duration_s": 8.000493760000609,
+    "node_cpu_percent": 95.8690829601924,
+    "errors": [],
+    "log": "/tmp/vr-frequency-results.30hz.log",
+    "sides": {
+      "left": {
+        "frames": 77,
+        "hz": 9.624405981662079,
+        "interval_ms_p50": 107.21705600008136,
+        "interval_ms_p95": 108.30113600013647,
+        "interval_ms_max": 108.5960319996957,
+        "gaps_over_2_periods": 76
+      },
+      "right": {
+        "frames": 77,
+        "hz": 9.624405981662079,
+        "interval_ms_p50": 107.11260800053424,
+        "interval_ms_p95": 108.49103199961974,
+        "interval_ms_max": 109.37312000169186,
+        "gaps_over_2_periods": 76
+      }
+    }
+  },
+  {
+    "requested_hz": 60.0,
+    "duration_s": 8.000427296001362,
+    "node_cpu_percent": 99.11970581825595,
+    "errors": [],
+    "log": "/tmp/vr-frequency-results.60hz.log",
+    "sides": {
+      "left": {
+        "frames": 80,
+        "hz": 9.999465908525192,
+        "interval_ms_p50": 102.77641600077914,
+        "interval_ms_p95": 107.49623040028382,
+        "interval_ms_max": 108.44614399866259,
+        "gaps_over_2_periods": 79
+      },
+      "right": {
+        "frames": 80,
+        "hz": 9.999465908525192,
+        "interval_ms_p50": 102.79936000006273,
+        "interval_ms_p95": 106.4876511993134,
+        "interval_ms_max": 109.80931199992483,
+        "gaps_over_2_periods": 79
+      }
+    }
+  },
+  {
+    "requested_hz": 100.0,
+    "duration_s": 8.000050656000894,
+    "node_cpu_percent": 98.12437867642325,
+    "errors": [],
+    "log": "/tmp/vr-frequency-results.100hz.log",
+    "sides": {
+      "left": {
+        "frames": 78,
+        "hz": 9.749938263389826,
+        "interval_ms_p50": 104.71849599889538,
+        "interval_ms_p95": 107.2701375996985,
+        "interval_ms_max": 108.86768000091251,
+        "gaps_over_2_periods": 77
+      },
+      "right": {
+        "frames": 78,
+        "hz": 9.749938263389826,
+        "interval_ms_p50": 104.56969600090815,
+        "interval_ms_p95": 107.4216000000888,
+        "interval_ms_max": 109.09196800093923,
+        "gaps_over_2_periods": 77
+      }
+    }
+  }
+]

@@ -29,10 +29,14 @@ with open(os.environ['TEST_EVENTS'],'a') as f:f.write('SYSTEMCTL '+ ' '.join(sys
 ''',
       'stubpy':'''#!/usr/bin/python3
 import os,sys
-if '-m' in sys.argv:event='INIT'
+if '-m' in sys.argv:
+ assert sys.argv[sys.argv.index('--minimum-duration')+1]=='3'
+ assert sys.argv[sys.argv.index('--maximum-speed')+1]=='0.13'
+ event='INIT'
 else:
  text=sys.stdin.read()
  if "create_node('resume_teleop_once')" in text:event='DISABLE_ARM'
+ elif "create_node('check_vr_before_initial_pose')" in text:event='CHECK_INPUT'
  elif "create_node('start_vr_after_initial_pose')" in text:event='ENABLE_ARM'
  elif "create_node('resume_fingers_once')" in text:event='ENABLE_FINGERS'
  else:raise RuntimeError('Unexpected inline operation')
@@ -51,7 +55,7 @@ with open(os.environ['TEST_EVENTS'],'a') as f:f.write(event+'\\n')
         assert not any(x in log for x in ['INIT','ENABLE_ARM','ENABLE_FINGERS'])
     else:
         assert result.returncode==0,(result.stdout,result.stderr)
-        stages=[x for x in log if x in ['CHECK_GATE','DISABLE_ARM','RECOVER','INIT','ENABLE_ARM','ENABLE_FINGERS']]
-        assert stages==['CHECK_GATE','DISABLE_ARM','RECOVER','INIT','ENABLE_ARM','ENABLE_FINGERS']
+        stages=[x for x in log if x in ['CHECK_GATE','DISABLE_ARM','RECOVER','CHECK_INPUT','INIT','ENABLE_ARM','ENABLE_FINGERS']]
+        assert stages==['CHECK_GATE','DISABLE_ARM','RECOVER','CHECK_INPUT','INIT','ENABLE_ARM','ENABLE_FINGERS']
         assert 'STOP' not in log
         assert log.index('SYSTEMCTL --user start contactglove-sharpa.service') < log.index('RECOVER')

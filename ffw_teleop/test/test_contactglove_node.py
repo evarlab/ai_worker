@@ -38,6 +38,8 @@ def test_arm_slew_timeout_requires_rearm(node):
     assert not enable(node).success
     feed(node)
     assert enable(node).success
+
+
     assert node.command['right'] == [0.2] * 15
     sent = []
     node.publish = lambda side, values: sent.append((side, list(values)))
@@ -55,6 +57,27 @@ def test_arm_slew_timeout_requires_rearm(node):
     node.tick()
     assert len(sent) == count  # recovered data alone cannot resume
     assert enable(node).success
+
+
+def test_combined_teleop_requires_live_arms_and_stops_fingers_when_arms_stop(node):
+    from rclpy.parameter import Parameter
+    from std_msgs.msg import Bool
+    node.set_parameters([Parameter('require_arm_following', value=True)])
+    feed(node)
+    assert not enable(node).success
+    node.on_arm_active(Bool(data=True))
+    assert enable(node).success
+    node.on_arm_active(Bool(data=False))
+    node.tick()
+    assert not node.enabled
+    assert 'Arm following stopped' in node.last_stop_reason
+    node.on_arm_active(Bool(data=True))
+    node.tick()
+    assert not node.enabled
+    assert enable(node).success
+    node.arm_following = (True, time.monotonic()-1)
+    node.tick()
+    assert not node.enabled
 
 
 def test_invalid_tracking_and_old_timestamp(node):
@@ -192,3 +215,76 @@ def test_hardware_hold_blocks_enable_and_stops_tracking(node):
     node.on_diagnostics(DiagnosticArray(status=[held]));node.tick()
     assert not node.enabled
     assert not enable(node).success and 'holding' in node.wait_reason
+
+
+def test_status_exposes_fresh_raw_angles_without_changing_targets(node):
+    import json
+    from std_srvs.srv import Trigger
+    feed(node)
+    state = json.loads(node.on_status(Trigger.Request(), Trigger.Response()).message)
+    assert state['raw']['right']['values'] == [40.]*20
+    assert state['raw']['right']['age'] < .3
+    assert state['raw']['right']['id'] == 'test-right'
+    assert state['mapping_parameters']['include_abduction'] is False
+    assert not state['enabled']
+    feed(node, tracking=sdk.TrackingState.IkFailed,
+         timestamp=node.frames['right'][2]+1)
+    state = json.loads(node.on_status(Trigger.Request(), Trigger.Response()).message)
+    assert 'right' not in state['raw']
+
+
+def test_calibration_lock_blocks_manual_and_auto_rearm(node):
+    feed(node)
+    assert enable(node).success
+    result=node.on_calibration(SetBool.Request(data=True),SetBool.Response())
+    assert result.success and not node.enabled
+    assert not enable(node).success
+    assert not node.on_calibration(SetBool.Request(data=True),SetBool.Response()).success
+    node.auto_arm_pending=True
+    node.tick()
+    assert not node.enabled
+    assert node.on_calibration(SetBool.Request(data=False),SetBool.Response()).success
+    assert not node.enabled and not node.auto_arm_pending
+    assert enable(node).success
+
+
+def test_fixed_cmc_reference_is_part_of_rate_limited_target(node):
+    node.p['right_fixed_reference_enabled']=True
+    node.p['right_fixed_reference']=[.12,.08]
+    feed(node)
+    assert node.names('right')[-2:]==['right_thumb_CMC_AA','right_pinky_CMC']
+    assert node.frames['right'][3][-2:]==[.12,.08]
+    node.on_joints(JointState(name=node.names('right'),position=[.2]*17))
+    assert enable(node).success
+    sent=[];node.publish=lambda side,values:sent.append(values)
+    node.last_tick-=.03;node.tick()
+    assert all(.18<v<.2 for v in sent[-1][-2:])
+
+
+@pytest.mark.parametrize('thumb_upper,valid', [(1.6,True),(2.0,False)])
+def test_calibrated_envelope_uses_real_urdf_bound_without_changing_default(monkeypatch,thumb_upper,valid):
+    monkeypatch.setattr(sdk.ContactGloveClient,'connect_to_host',lambda *a:None)
+    monkeypatch.setattr(sdk.ContactGloveClient,'disconnect',lambda *a:None)
+    rclpy.init(domain_id=99,args=['--ros-args','-p','right_upper:='+str([thumb_upper]+[.35]*14)])
+    n=None
+    try:
+        if not valid:
+            with pytest.raises(ValueError,match='physical URDF'):ContactGloveSharpa()
+        else:
+            n=ContactGloveSharpa();feed(n)
+            assert n.frames['right'][3][0]>.6
+            assert n.frames['right'][3][0]<=thumb_upper
+            assert n.p['left_upper']==[.35]*15
+    finally:
+        if n is not None:n.close();n.destroy_node()
+        rclpy.shutdown()
+
+
+def test_thumb_reference_does_not_add_pinky_command(node):
+    node.p['right_fixed_reference_enabled']=True
+    node.p['right_fixed_thumb_only']=True
+    node.p['right_fixed_reference']=[.12,.08]
+    feed(node)
+    assert node.names('right')[-1]=='right_thumb_CMC_AA'
+    assert 'right_pinky_CMC' not in node.names('right')
+    assert node.frames['right'][3][-1]==.12

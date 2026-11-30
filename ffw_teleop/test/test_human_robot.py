@@ -85,6 +85,12 @@ def test_recorded_fingers_all_moves_thumb_and_four_fingers():
     result=recorded_finger_targets([30.]*20,cfg,'left',current,limits)
     assert result['left_thumb_CMC_FE']>.5 and result['left_index_PIP']>.5 and result['left_pinky_DIP']>.5
     assert result['left_thumb_CMC_AA']==.1
+    current['left_pinky_CMC']=0.
+    limits['left_pinky_CMC']=(0.,.2618)
+    cfg.update(left_fixed_reference_enabled=True,left_fixed_reference=[.2,.08])
+    result=recorded_finger_targets([30.]*20,cfg,'left',current,limits)
+    assert result['left_thumb_CMC_AA']==.2 and result['left_pinky_CMC']==.08
+    cfg['left_fixed_reference_enabled']=False
     cfg['controlled_fingers']='four_fingers'
     result=recorded_finger_targets([30.]*20,cfg,'left',current,limits)
     assert result['left_thumb_CMC_FE']==0 and result['left_index_PIP']>.5

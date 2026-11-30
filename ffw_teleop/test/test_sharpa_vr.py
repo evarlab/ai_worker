@@ -154,6 +154,76 @@ def test_deadman_timeout_and_no_automatic_reactivation(bridge):
     assert not n.active
 
 
+def test_session_required_changed_and_expired_inputs_cannot_rearm(bridge):
+    from std_msgs.msg import String
+    n = bridge
+    n.p['require_input_session'] = True
+    feed_bridge(n)
+    assert not n.enable()[0]
+    n.on_input_session(String(data='process:tab-one'))
+    assert ('vr', 'right') not in n.poses
+    feed_bridge(n)
+    assert n.enable()[0]
+    n.on_input_session(String(data='process:tab-two'))
+    assert not n.active and n.headset_pose is None
+    feed_bridge(n)
+    assert n.enable()[0]
+    n.input_session_seen -= 1
+    n.tick()
+    assert not n.active
+    n.on_input_session(String(data='process:tab-two'))
+    feed_bridge(n)
+    n.tick()
+    assert not n.active  # reconnection never starts physical following
+    assert n.enable()[0]
+    n.on_input_session(String(data=''))
+    assert not n.active and not n.enable()[0]
+
+
+def test_startup_status_waits_for_real_output_from_both_arms(bridge):
+    import json
+    from std_srvs.srv import Trigger
+    from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+    n = bridge
+    feed_bridge(n)
+    assert n.enable()[0]
+    def output_ready():
+        response = n.on_status(Trigger.Request(), Trigger.Response())
+        return json.loads(response.message)['arm_output_ready']
+    assert not output_ready()  # startup grace is not proof of IK output
+    n.on_trajectory(JointTrajectory(joint_names=n.names('left'),
+                    points=[JointTrajectoryPoint(positions=[.1]*7)]), 'left')
+    assert not output_ready()
+    n.on_trajectory(JointTrajectory(joint_names=n.names('right'),
+                    points=[JointTrajectoryPoint(positions=[.1]*7)]), 'right')
+    assert output_ready()
+    n.last_ik_received['right'] -= 2
+    assert not output_ready()
+    n.stop('test')
+    assert not output_ready()
+
+
+def test_hands_or_missing_webxr_validation_block_arming_and_stop_live_arms(bridge):
+    import json
+    from std_msgs.msg import String
+    n = bridge
+    n.p['require_physical_controllers'] = True
+    feed_bridge(n)
+    assert not n.enable()[0]
+    n.on_controller_validation(String(data=json.dumps(dict(valid=True, reason=''))))
+    assert n.enable()[0]
+    n.on_controller_validation(String(data=json.dumps(dict(valid=False, reason='Quest is using hand tracking'))))
+    assert not n.active and 'hand tracking' in n.last_stop_reason
+    n.on_controller_validation(String(data=json.dumps(dict(valid=True, reason=''))))
+    feed_bridge(n)
+    n.tick()
+    assert not n.active
+    assert n.enable()[0]
+    n.controller_validation = (True, time.monotonic()-2, '')
+    n.tick()
+    assert not n.active
+
+
 def test_glove_mount_mode_needs_no_grip_but_still_stops_on_pose_loss(bridge):
     from std_msgs.msg import Float32
     n = bridge

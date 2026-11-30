@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(vr_qp_benchmark)
+set(CMAKE_CXX_STANDARD 17)
+find_package(cyclo_motion_controller_core REQUIRED)
+add_executable(vr_qp_benchmark main.cpp)
+target_link_libraries(vr_qp_benchmark cyclo_motion_controller_core::cyclo_motion_controller_core)

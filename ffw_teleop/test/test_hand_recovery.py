@@ -51,3 +51,24 @@ def test_failed_reactivation_is_not_retried_or_followed_by_controller_activation
     with pytest.raises(RuntimeError):recover_once('left',command)
     assert len(commands)==3
     assert not any('--activate' in args for args in commands)
+
+
+def test_recovery_accepts_new_diagnostic_from_steady_hardware_clock():
+    from ffw_teleop.hand_recovery import wait_for_recovery_diagnostic
+    diagnostics={'right':dict(received=99.,stamp=13_000_000_000_000)}
+    def spin_until(ready, seconds):
+        assert seconds == 6
+        assert not ready(), 'pre-recovery diagnostic must not be reused'
+        diagnostics['right']=dict(received=100.01,stamp=13_001_000_000_000)
+        assert ready(), 'new hardware sample must not be compared with wall time'
+    wait_for_recovery_diagnostic(diagnostics,'right',spin_until,lambda:100.)
+
+
+def test_recovery_does_not_accept_stale_diagnostic_even_with_future_stamp():
+    from ffw_teleop.hand_recovery import wait_for_recovery_diagnostic
+    diagnostics={'left':dict(received=99.,stamp=9_999_999_999_000_000_000)}
+    def spin_until(ready, seconds):
+        assert not ready()
+        raise RuntimeError('no new diagnostic')
+    with pytest.raises(RuntimeError,match='no new'):
+        wait_for_recovery_diagnostic(diagnostics,'left',spin_until,lambda:100.)
