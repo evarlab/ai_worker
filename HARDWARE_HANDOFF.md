@@ -77,6 +77,8 @@ Sharpaの22関節すべてをグローブが直接操作するわけではない
 ## 起動・停止と物理動作
 
 詳しい手順は [OPERATION_SHARPA_VR.md](ffw_teleop/OPERATION_SHARPA_VR.md)。
+包丁切断ポリシー(学習済み student)の実機投入は [KNIFE_HANDOFF.md](KNIFE_HANDOFF.md) と
+[KNIFE_POLICY.md](ffw_teleop/KNIFE_POLICY.md)。
 通常はPCから `./teleop_terminal.sh` で10分割Terminatorを開く。
 画面を開くだけでは起動せず、各ペインのEnterで実行する。
 
