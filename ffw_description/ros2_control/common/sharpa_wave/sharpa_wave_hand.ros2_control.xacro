@@ -17,7 +17,7 @@
   </xacro:macro>
 
   <xacro:macro name="sharpa_wave_hand_system"
-    params="side ip:='' serial_number:='' speed_coeff:=0.3 use_sim:=^|false use_mock_hardware:=^|false mock_sensor_commands:=^|false">
+    params="side ip:='' serial_number:='' speed_coeff:=0.3 tactile:=false use_sim:=^|false use_mock_hardware:=^|false mock_sensor_commands:=^|false">
     <ros2_control name="sharpa_${side}_hand" type="system" is_async="true">
       <hardware>
         <xacro:if value="${use_sim}">
@@ -41,6 +41,8 @@
             <param name="speed_coeff">${speed_coeff}</param>
             <param name="connect_timeout">10.0</param>
             <param name="feedback_timeout">0.5</param>
+            <!-- Fingertip tactile (F6 + contact point) on /sharpa/<side>_hand/tactile; off by default. -->
+            <param name="tactile">${tactile}</param>
           </xacro:unless>
         </xacro:unless>
       </hardware>

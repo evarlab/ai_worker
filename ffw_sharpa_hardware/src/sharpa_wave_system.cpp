@@ -15,6 +15,7 @@
 #include "ffw_sharpa_hardware/sharpa_wave_system.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -175,6 +176,12 @@ std::string parameter(
   return it == info.hardware_parameters.end() ? fallback : it->second;
 }
 
+// Device codes of the tactile subsystem: touch module 0x07xx and the SDK's touch software codes.
+bool is_tactile_code(int code)
+{
+  return (code & 0xff00) == 0x0700 || (code >= 0x0815 && code <= 0x0819);
+}
+
 bool check(const sharpa::Error & error, const std::string & what, const rclcpp::Logger & logger)
 {
   if (error.code == 0) {
@@ -207,9 +214,9 @@ CallbackReturn SharpaWaveSystem::on_init(
     return CallbackReturn::ERROR;
   }
   RCLCPP_INFO(
-    get_logger(), "%s hand: %s %s, speed_coeff %.2f", side_.c_str(),
+    get_logger(), "%s hand: %s %s, speed_coeff %.2f, tactile %s", side_.c_str(),
     serial_number_.empty() ? "IP" : "serial", serial_number_.empty() ? ip_.c_str() :
-    serial_number_.c_str(), speed_coeff_);
+    serial_number_.c_str(), speed_coeff_, tactile_enabled_ ? tactile_topic_.c_str() : "off");
   return CallbackReturn::SUCCESS;
 }
 
@@ -228,6 +235,8 @@ bool SharpaWaveSystem::parse_parameters()
     connect_timeout_ = std::stod(parameter(info_, "connect_timeout", "10.0"));
     feedback_timeout_ = std::stod(parameter(info_, "feedback_timeout", "0.5"));
     diagnostics_period_ = std::stod(parameter(info_, "diagnostics_period", "1.0"));
+    const double tactile_rate = std::stod(parameter(info_, "tactile_rate", "200.0"));
+    tactile_period_ = tactile_rate > 0.0 ? 1.0 / tactile_rate : 0.005;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "Invalid numeric hardware parameter: %s", e.what());
     return false;
@@ -241,6 +250,16 @@ bool SharpaWaveSystem::parse_parameters()
     RCLCPP_ERROR(get_logger(), "current_coeff must be in [0, 0.6] (0 keeps the device setting)");
     return false;
   }
+  // xacro renders booleans as "True" / "False"
+  std::string tactile = parameter(info_, "tactile", "false");
+  std::transform(tactile.begin(), tactile.end(), tactile.begin(),
+    [](unsigned char c) {return static_cast<char>(std::tolower(c));});
+  if (tactile != "true" && tactile != "false" && tactile != "1" && tactile != "0") {
+    RCLCPP_ERROR(get_logger(), "Parameter tactile must be true or false");
+    return false;
+  }
+  tactile_enabled_ = tactile == "true" || tactile == "1";
+  tactile_topic_ = parameter(info_, "tactile_topic", "/sharpa/" + side_ + "_hand/tactile");
   if (connect_timeout_ <= 0.0 || feedback_timeout_ <= 0.0 || diagnostics_period_ <= 0.0) {
     RCLCPP_ERROR(get_logger(), "Timeouts and the diagnostics period must be positive");
     return false;
@@ -319,6 +338,10 @@ CallbackReturn SharpaWaveSystem::on_configure(const rclcpp_lifecycle::State &)
     diagnostics_pub_ = get_node()->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "/diagnostics", rclcpp::SystemDefaultsQoS());
   }
+  if (tactile_enabled_ && get_node() && !tactile_pub_) {
+    tactile_pub_ = get_node()->create_publisher<std_msgs::msg::Float32MultiArray>(
+      tactile_topic_, rclcpp::SensorDataQoS());
+  }
   if (hand_ == nullptr && !connect()) {
     disconnect();
     return CallbackReturn::ERROR;
@@ -366,7 +389,7 @@ bool SharpaWaveSystem::connect()
 
   try {
     sharpa::SharpaWaveConfig config;
-    config.disable_tactile = true;
+    config.disable_tactile = !tactile_enabled_;
     hand_ = &manager.connect(device.sn, config);
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_logger(), "Connecting to %s failed: %s", device.sn.c_str(), e.what());
@@ -391,6 +414,20 @@ bool SharpaWaveSystem::connect()
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
+  if (tactile_enabled_) {
+    tactile_ready_ = hand_->is_tactile_ready();
+    if (!tactile_ready_) {
+      RCLCPP_WARN(get_logger(), "%s hand tactile not ready; trying an alternate host port",
+        side_.c_str());
+      tactile_ready_ = hand_->retry_tactile_alternate_port();
+    }
+    if (tactile_ready_) {
+      hand_->set_tactile_callback(
+        [this](std::shared_ptr<sharpa::tactile::Frame> frame) {on_tactile_frame(frame);});
+    }
+    RCLCPP_INFO(get_logger(), "%s hand tactile %s: %s", side_.c_str(),
+      tactile_ready_ ? "ready" : "NOT ready (joints unaffected)", hand_->tactile_summary().c_str());
+  }
   have_sequence_ = false;
   stale_ = true;
   enabled_ = false;
@@ -406,6 +443,9 @@ void SharpaWaveSystem::disconnect()
 {
   if (hand_ != nullptr) {
     try {
+      if (tactile_enabled_ && tactile_ready_) {
+        hand_->set_tactile_callback(nullptr);  // the callback captures this
+      }
       hand_->stop();
     } catch (const std::exception & e) {
       RCLCPP_WARN(get_logger(), "Stopping feedback failed: %s", e.what());
@@ -450,6 +490,9 @@ std::string SharpaWaveSystem::device_fault() const
   const int code = status.error_code;
   if (std::find(kOkDeviceCodes.begin(), kOkDeviceCodes.end(), code) != kOkDeviceCodes.end()) {
     return "";
+  }
+  if (tactile_enabled_ && is_tactile_code(code)) {
+    return "";  // reported as tactile_fault on /diagnostics; the joints keep working
   }
   const auto name = fault_names().find(code);
   std::string text = name == fault_names().end() ? "fault" : name->second;
@@ -585,6 +628,17 @@ return_type SharpaWaveSystem::read(const rclcpp::Time & time, const rclcpp::Dura
   }
 
   fault_ = device_fault();
+  if (tactile_enabled_) {
+    const int code = hand_->get_device_info().status.error_code;
+    std::lock_guard<std::mutex> tlock(tactile_mutex_);
+    tactile_fault_ = is_tactile_code(code) ? fault_names().count(code) ?
+      std::string(fault_names().at(code)) + " (" + hex(code) + ")" : hex(code) : "";
+  }
+  if (tactile_pub_ && now >= next_tactile_publish_) {
+    publish_tactile(time);
+    next_tactile_publish_ = now + std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<double>(tactile_period_));
+  }
   if (now >= next_enable_check_) {
     const auto [error, enabled] = hand_->get_enable_state();
     if (error.code == 0) {
@@ -649,6 +703,66 @@ return_type SharpaWaveSystem::write(const rclcpp::Time &, const rclcpp::Duration
   return return_type::OK;
 }
 
+void SharpaWaveSystem::on_tactile_frame(const std::shared_ptr<sharpa::tactile::Frame> & frame)
+{
+  if (!frame) {
+    return;
+  }
+  // Channels: right hand 0..4, left hand 5..9, thumb..pinky (SDK samples).
+  const int first = side_ == "right" ? 0 : 5;
+  const int k = frame->channel - first;
+  if (k < 0 || k >= static_cast<int>(kTactileFingers)) {
+    return;
+  }
+  const auto copy = [&frame](const char * key, float * out, std::size_t n) {
+      const auto it = frame->content.find(key);
+      if (it == frame->content.end() || !it->second || it->second->data() == nullptr) {
+        return false;
+      }
+      const std::size_t have = it->second->nbytes() / sizeof(float);
+      const float * values = static_cast<const float *>(it->second->data());
+      for (std::size_t i = 0; i < n; ++i) {
+        out[i] = i < have ? values[i] : 0.0f;
+      }
+      return have > 0;
+    };
+  std::array<float, kTactileValues> row{};
+  const bool f6 = copy("F6", row.data(), 6);
+  if (!copy("CONTACT_POINT", row.data() + 6, 3)) {
+    row[6] = row[7] = row[8] = 0.0f;
+  }
+  if (!f6) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(tactile_mutex_);
+  tactile_[k] = row;
+  tactile_stamp_[k] = Clock::now();
+  ++tactile_frames_[k];
+}
+
+void SharpaWaveSystem::publish_tactile(const rclcpp::Time &)
+{
+  std_msgs::msg::Float32MultiArray msg;
+  msg.layout.dim.resize(2);
+  msg.layout.dim[0].label = "finger";  // thumb, index, middle, ring, pinky
+  msg.layout.dim[0].size = kTactileFingers;
+  msg.layout.dim[0].stride = kTactileFingers * kTactileValues;
+  msg.layout.dim[1].label = "fx,fy,fz,tx,ty,tz,cx,cy,cz,age";
+  msg.layout.dim[1].size = kTactileValues;
+  msg.layout.dim[1].stride = kTactileValues;
+  msg.data.resize(kTactileFingers * kTactileValues);
+  const auto now = Clock::now();
+  std::lock_guard<std::mutex> lock(tactile_mutex_);
+  for (std::size_t k = 0; k < kTactileFingers; ++k) {
+    for (std::size_t i = 0; i + 1 < kTactileValues; ++i) {
+      msg.data[k * kTactileValues + i] = tactile_[k][i];
+    }
+    msg.data[k * kTactileValues + kTactileValues - 1] = tactile_frames_[k] == 0 ? -1.0f :
+      static_cast<float>(std::chrono::duration<double>(now - tactile_stamp_[k]).count());
+  }
+  tactile_pub_->publish(msg);
+}
+
 void SharpaWaveSystem::publish_diagnostics(const rclcpp::Time & time)
 {
   if (!diagnostics_pub_) {
@@ -690,6 +804,16 @@ void SharpaWaveSystem::publish_diagnostics(const rclcpp::Time & time)
     value("device_feedback_hz", rate),
     value("speed_coeff", speed),
   };
+  if (tactile_enabled_) {
+    std::lock_guard<std::mutex> lock(tactile_mutex_);
+    std::string frames;
+    for (std::size_t k = 0; k < kTactileFingers; ++k) {
+      frames += (k ? "," : "") + std::to_string(tactile_frames_[k]);
+    }
+    status.values.push_back(value("tactile_ready", tactile_ready_ ? "true" : "false"));
+    status.values.push_back(value("tactile_frames", frames));
+    status.values.push_back(value("tactile_fault", tactile_fault_.empty() ? "none" : tactile_fault_));
+  }
   diagnostic_msgs::msg::DiagnosticArray array;
   array.header.stamp = time;
   array.status.push_back(status);

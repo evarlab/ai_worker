@@ -31,16 +31,24 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
+#include "std_msgs/msg/float32_multi_array.hpp"
 
 namespace sharpa
 {
 class SharpaWave;
+namespace tactile
+{
+struct Frame;
+}  // namespace tactile
 }  // namespace sharpa
 
 namespace ffw_sharpa_hardware
 {
 
 constexpr std::size_t kHandDof = 22;
+constexpr std::size_t kTactileFingers = 5;
+/// Per fingertip in the tactile message: F6 (fx fy fz tx ty tz), CONTACT_POINT (3), age [s].
+constexpr std::size_t kTactileValues = 10;
 
 /// One Sharpa Wave hand as a ros2_control system, on the vendor's C++ SDK.
 ///
@@ -103,6 +111,9 @@ private:
   /// Device fault text, or empty when the device reports normal operation.
   std::string device_fault() const;
   void publish_diagnostics(const rclcpp::Time & time);
+  /// Tactile frame callback (SDK thread): keep the latest F6 / contact point per fingertip.
+  void on_tactile_frame(const std::shared_ptr<sharpa::tactile::Frame> & frame);
+  void publish_tactile(const rclcpp::Time & time);
 
   // Parameters
   std::string side_;
@@ -113,6 +124,12 @@ private:
   double connect_timeout_ = 10.0;
   double feedback_timeout_ = 0.5;
   double diagnostics_period_ = 1.0;
+  // Fingertip tactile (hardware parameter "tactile", default false: the SDK is connected with
+  // tactile disabled exactly as before). When enabled, tactile device codes (0x07xx, 0x0815-0x0819)
+  // are reported on /diagnostics but do not hold the fingers.
+  bool tactile_enabled_ = false;
+  std::string tactile_topic_;
+  double tactile_period_ = 0.005;
 
   std::vector<Joint> joints_;
 
@@ -139,6 +156,16 @@ private:
   std::chrono::steady_clock::time_point next_diagnostics_;
 
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
+
+  // Tactile state (written by the SDK callback thread)
+  mutable std::mutex tactile_mutex_;
+  std::array<std::array<float, kTactileValues>, kTactileFingers> tactile_{};
+  std::array<std::chrono::steady_clock::time_point, kTactileFingers> tactile_stamp_{};
+  std::array<std::size_t, kTactileFingers> tactile_frames_{};
+  std::string tactile_fault_;
+  bool tactile_ready_ = false;
+  std::chrono::steady_clock::time_point next_tactile_publish_;
+  rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr tactile_pub_;
 };
 
 }  // namespace ffw_sharpa_hardware
