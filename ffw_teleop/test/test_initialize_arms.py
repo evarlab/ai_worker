@@ -14,8 +14,12 @@ from trajectory_msgs.msg import JointTrajectory
 from ffw_teleop.vr_start_pose import relaxed_arm_positions
 
 
-@pytest.mark.parametrize('cancel,custom,bad_lift', [(False,False,False),(True,False,False),(False,True,False),(True,True,False),(False,True,True)])
-def test_initialization_waits_for_arrival_and_holds_when_cancelled(tmp_path, cancel, custom, bad_lift):
+@pytest.mark.parametrize('cancel,custom,bad_lift,head_topic', [
+    (False,False,False,None),(True,False,False,None),(False,True,False,None),
+    (True,True,False,None),(False,True,True,None),
+    (False,True,False,'/head_controller/joint_trajectory'),
+    (False,True,False,'/leader/joystick_controller_left/joint_trajectory')])
+def test_initialization_waits_for_arrival_and_holds_when_cancelled(tmp_path, cancel, custom, bad_lift, head_topic):
     # Only a synthetic robot in domain 93; no physical publishers or services.
     context = Context()
     rclpy.init(context=context, domain_id=93)
@@ -29,12 +33,18 @@ def test_initialization_waits_for_arrival_and_holds_when_cancelled(tmp_path, can
         profile=tmp_path/'pose.json'
         profile.write_text(json.dumps(dict(arm_positions=target,joint_limits={n:[-3.14,3.14] for n in target},reference_lift_m=-.2)))
         extra=['--target-file',str(profile)]
+    if head_topic:
+        import math
+        target.update(head_joint1=math.pi/6.,head_joint2=0.)
+        extra += ['--head-down-deg','30']
     state = dict(target)
     state['arm_l_joint1'] = .2
     state['arm_r_joint1'] = -.2
     if custom:state['lift_joint']=-.15 if bad_lift else -.2
+    if head_topic:state.update(head_joint1=.8,head_joint2=.1)
     initial = dict(state)
     messages = {'l': [], 'r': []}
+    if head_topic:messages['head']=[]
     arrivals = {}
     pub = node.create_publisher(JointState, '/joint_states', 10)
 
@@ -45,7 +55,7 @@ def test_initialization_waits_for_arrival_and_holds_when_cancelled(tmp_path, can
             arrivals[side] = time.monotonic()+duration.sec+duration.nanosec/1e9+.2
 
     for side in messages:
-        node.create_subscription(JointTrajectory, f'/arm_{side}_controller/joint_trajectory',
+        node.create_subscription(JointTrajectory, head_topic if side=='head' else f'/arm_{side}_controller/joint_trajectory',
             lambda msg, s=side: trajectory(msg, s), 10)
 
     def feedback():
@@ -53,7 +63,7 @@ def test_initialization_waits_for_arrival_and_holds_when_cancelled(tmp_path, can
             for side, when in arrivals.items():
                 if time.monotonic() >= when:
                     for name in state:
-                        if name.startswith(f'arm_{side}_'):
+                        if name.startswith('head_' if side=='head' else f'arm_{side}_'):
                             state[name] = target[name]
         msg = JointState(name=list(state), position=list(state.values()))
         msg.header.stamp = node.get_clock().now().to_msg()

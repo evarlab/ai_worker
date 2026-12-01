@@ -31,7 +31,8 @@ with open(os.environ['TEST_EVENTS'],'a') as f:f.write('SYSTEMCTL '+ ' '.join(sys
 import os,sys
 if '-m' in sys.argv:
  assert sys.argv[sys.argv.index('--minimum-duration')+1]=='3'
- assert sys.argv[sys.argv.index('--maximum-speed')+1]=='0.13'
+ assert sys.argv[sys.argv.index('--maximum-speed')+1]=='0.16'
+ assert sys.argv[sys.argv.index('--head-down-deg')+1]=='30'
  event='INIT'
 else:
  text=sys.stdin.read()

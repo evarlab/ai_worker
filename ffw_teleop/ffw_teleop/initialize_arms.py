@@ -20,7 +20,7 @@ from .vr_start_pose import relaxed_arm_positions, load_start_pose
 
 
 class ArmInitializer(Node):
-    def __init__(self, cancel_file=None, cancel_token='', minimum_duration=5., palms='inward', maximum_speed=.4, target_profile=None):
+    def __init__(self, cancel_file=None, cancel_token='', minimum_duration=5., palms='inward', maximum_speed=.4, target_profile=None, head_down_degrees=None):
         super().__init__('initialize_vr_arms')
         self.cancel_file = Path(cancel_file) if cancel_file else None
         self.cancel_token = cancel_token
@@ -37,9 +37,18 @@ class ArmInitializer(Node):
         else:
             self.targets, self.required_lift, self.lift_tolerance = target_profile
             self.pose_label = '登録済みの待機姿勢'
+        self.head_legacy_pub = None
+        if head_down_degrees is not None:
+            if not math.isfinite(head_down_degrees) or not 0 <= head_down_degrees <= 60:
+                raise ValueError('頭の下向き角度は0〜60度の有限値です')
+            self.targets = {**self.targets, 'head_joint1': math.radians(head_down_degrees), 'head_joint2': 0.}
         self.recording = SessionRecorder('arm-initialization')
         self.pubs = {side: self.create_publisher(JointTrajectory,
             f'/arm_{side}_controller/joint_trajectory', 1) for side in ('l', 'r')}
+        if head_down_degrees is not None:
+            self.pubs['head'] = self.create_publisher(JointTrajectory, '/head_controller/joint_trajectory', 1)
+            self.head_legacy_pub = self.create_publisher(JointTrajectory,
+                '/leader/joystick_controller_left/joint_trajectory', 1)
         self.create_subscription(JointState, '/joint_states', self.on_joints, qos_profile_sensor_data)
 
     def on_joints(self, msg):
@@ -70,6 +79,8 @@ class ArmInitializer(Node):
 
     @staticmethod
     def names(side):
+        if side == 'head':
+            return ['head_joint1', 'head_joint2']
         return [f'arm_{side}_joint{i}' for i in range(1, 8)]
 
     def hold(self):
@@ -91,6 +102,12 @@ class ArmInitializer(Node):
         while True:
             self.check_cancelled()
             rclpy.spin_once(self, timeout_sec=.02)
+            if (self.head_legacy_pub is not None and
+                    not self.pubs['head'].get_subscription_count() and
+                    self.head_legacy_pub.get_subscription_count()):
+                self.destroy_publisher(self.pubs['head'])
+                self.pubs['head'] = self.head_legacy_pub
+                self.head_legacy_pub = None
             if self.fresh() and all(p.get_subscription_count() for p in self.pubs.values()):
                 break
             if time.monotonic() > deadline:
@@ -120,9 +137,9 @@ class ArmInitializer(Node):
         for side, pub in self.pubs.items():
             names = self.names(side)
             trajectory = JointTrajectory(joint_names=names, points=[
-                JointTrajectoryPoint(positions=[start[n] for n in names], velocities=[0.]*7, accelerations=[0.]*7),
-                JointTrajectoryPoint(positions=[self.targets[n] for n in names], velocities=[0.]*7,
-                    accelerations=[0.]*7, time_from_start=DurationMsg(sec=ns//1_000_000_000, nanosec=ns%1_000_000_000))])
+                JointTrajectoryPoint(positions=[start[n] for n in names], velocities=[0.]*len(names), accelerations=[0.]*len(names)),
+                JointTrajectoryPoint(positions=[self.targets[n] for n in names], velocities=[0.]*len(names),
+                    accelerations=[0.]*len(names), time_from_start=DurationMsg(sec=ns//1_000_000_000, nanosec=ns%1_000_000_000))])
             pub.publish(trajectory)
         self.sent = True
         started = time.monotonic()
@@ -153,7 +170,10 @@ def main(args=None):
     parser.add_argument('--maximum-speed', type=float, default=.4, help='最大関節速度[rad/s]')
     parser.add_argument('--palms', choices=('inward', 'front'), default=os.environ.get('VR_PREVIEW_PALMS', 'inward'))
     parser.add_argument('--target-file', type=Path, help='両腕14関節とlift基準を含む待機姿勢JSON')
+    parser.add_argument('--head-down-deg', type=float, help='基準姿勢へ移動するとき、頭を正面・下向き指定角度へそろえる')
     options = parser.parse_args(args)
+    if options.head_down_deg is not None and (not math.isfinite(options.head_down_deg) or not 0 <= options.head_down_deg <= 60):
+        parser.error('head-down-degは0〜60度の有限値です')
     target_profile = None
     if options.target_file:
         try: target_profile = load_start_pose(options.target_file)
@@ -163,7 +183,8 @@ def main(args=None):
     rclpy.init(args=[], domain_id=options.domain, signal_handler_options=SignalHandlerOptions.NO)
     node = ArmInitializer(os.environ.get('AI_WORKER_OPERATION_FILE'), os.environ.get('AI_WORKER_OPERATION_TOKEN', ''),
                           palms=options.palms, minimum_duration=options.minimum_duration,
-                          maximum_speed=options.maximum_speed, target_profile=target_profile)
+                          maximum_speed=options.maximum_speed, target_profile=target_profile,
+                          head_down_degrees=options.head_down_deg)
     previous = {}
     for sig in (signal.SIGINT, signal.SIGTERM):
         previous[sig] = signal.signal(sig, lambda *_: setattr(node, 'cancelled', True))

@@ -98,3 +98,12 @@ def test_lift_legacy_input_and_zero_timestamp_do_not_schedule_in_pc_clock():
         assert received[-1].joint_names==['lift_joint']
     finally:
         node.destroy_node();controller.destroy_node();rclpy.shutdown()
+
+
+def test_first_pose_travel_limits_arm_and_finger_peak_speed():
+    from ffw_teleop.replay_rosbag import first_pose_duration
+    groups=[(['arm_l_joint1'],None),(['left_thumb_IP'],None)]
+    assert first_pose_duration(groups,{'arm_l_joint1':0.,'left_thumb_IP':0.},
+        {'arm_l_joint1':1.,'left_thumb_IP':2.}) == 1.875/.16
+    assert first_pose_duration(groups,{'arm_l_joint1':0.,'left_thumb_IP':0.},
+        {'arm_l_joint1':0.,'left_thumb_IP':0.}) == 5.

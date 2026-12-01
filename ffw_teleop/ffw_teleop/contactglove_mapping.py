@@ -1,5 +1,15 @@
 """ContactGlove ergonomics (degrees) to conservative Sharpa flexion targets."""
 import math
+import os
+
+try:
+    if os.environ.get('FFW_CONTACTGLOVE_PYTHON_ONLY') == '1':
+        raise ImportError('Python reference requested')
+    from . import _contactglove_core as _native_core
+except ImportError:
+    _native_core = None
+
+MAPPING_BACKEND = 'C++' if _native_core is not None else 'Python'
 
 # SDK V2 ErgonomicsIndex order; tilt is deliberately not treated as abduction.
 FLEXION = (
@@ -50,6 +60,38 @@ def abduction_targets(values, gains, offsets, clamp=True):
               for (_, i, _), gain, offset in zip(ABDUCTION, gains, offsets)]
     return [max(-limit, min(limit, value)) for value, (_, _, limit) in zip(result, ABDUCTION)] \
         if clamp else result
+
+
+# Keep the reference implementation for installs without a compiler and for
+# numerical equivalence checks. Native code never receives device handles.
+_python_targets, _python_slew, _python_abduction_targets = targets, slew, abduction_targets
+_flexion_indices = tuple(index for _, index, _ in FLEXION)
+_flexion_lower = (0.0,) * len(FLEXION)
+_flexion_upper = tuple(limit for _, _, limit in FLEXION)
+_abduction_indices = tuple(index for _, index, _ in ABDUCTION)
+_abduction_lower = tuple(-limit for _, _, limit in ABDUCTION)
+_abduction_upper = tuple(limit for _, _, limit in ABDUCTION)
+
+
+def targets(values, gains, offsets, lower=None, upper=None, clamp=True):
+    if _native_core is None:
+        return _python_targets(values, gains, offsets, lower, upper, clamp)
+    return _native_core.map_angles(values, gains, offsets, _flexion_indices,
+        _flexion_lower if lower is None else lower,
+        _flexion_upper if upper is None else upper, clamp)
+
+
+def abduction_targets(values, gains, offsets, clamp=True):
+    if _native_core is None:
+        return _python_abduction_targets(values, gains, offsets, clamp)
+    return _native_core.map_angles(values, gains, offsets, _abduction_indices,
+                                   _abduction_lower, _abduction_upper, clamp)
+
+
+def slew(current, target, max_step):
+    if _native_core is None:
+        return _python_slew(current, target, max_step)
+    return _native_core.slew(current, target, max_step)
 
 
 def ergonomics_frame(msg):

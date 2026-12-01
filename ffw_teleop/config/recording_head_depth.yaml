@@ -1,0 +1,4 @@
+/**:
+  ros__parameters:
+    depth.depth_mode: PERFORMANCE
+    depth.depth_stabilization: 0

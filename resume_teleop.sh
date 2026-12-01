@@ -128,7 +128,7 @@ if [[ "$KEEP_CURRENT_POSE" == true ]]; then
 else
     /usr/bin/python3 -m ffw_teleop.initialize_arms \
         --target-file "${AI_WORKER_START_POSE_FILE:-$REPO_DIR/ffw_teleop/config/teleop_start_pose.json}" \
-        --minimum-duration 3 --maximum-speed 0.13
+        --minimum-duration 3 --maximum-speed 0.16 --head-down-deg 30
 fi
 /usr/bin/python3 - <<'PY'
 import os

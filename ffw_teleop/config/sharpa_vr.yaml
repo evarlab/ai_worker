@@ -11,8 +11,8 @@ sharpa_vr_bridge:
     trajectory_time: 0.04
     max_pose_step_m: 0.15
     max_pose_step_deg: 45.0
-    goal_speed_mps: 0.35
-    goal_speed_radps: 1.6
+    goal_speed_mps: 0.40
+    goal_speed_radps: 1.8
     ik_timeout: 1.0
     startup_grace: 4.0
     calibration_file: '~/.config/ai_worker/vr_mount_calibration.yaml'

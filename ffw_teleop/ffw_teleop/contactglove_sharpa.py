@@ -15,7 +15,7 @@ from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from builtin_interfaces.msg import Duration
 
-from .contactglove_mapping import ABDUCTION, FLEXION, URDF_FLEXION_LIMITS, abduction_targets, ergonomics_frame, slew, targets
+from .contactglove_mapping import ABDUCTION, FLEXION, MAPPING_BACKEND, URDF_FLEXION_LIMITS, abduction_targets, ergonomics_frame, slew, targets
 from .stop_signals import flush_holds, spin_until_stopped
 
 
@@ -104,6 +104,7 @@ class ContactGloveSharpa(Node):
         self.create_service(SetBool, '~/calibration', self.on_calibration)
         self.create_subscription(DiagnosticArray, '/diagnostics', self.on_diagnostics, qos_profile_sensor_data)
         self.create_timer(1.0 / self.p['rate'], self.tick)
+        self.get_logger().info(f'Finger calculation backend: {MAPPING_BACKEND}')
         if self.p['haptics_enabled']:
             from .contactglove_haptics import ContactGloveHaptics
             self.haptics = ContactGloveHaptics(self)
@@ -247,6 +248,7 @@ class ContactGloveSharpa(Node):
             response.success = self.ready(time.monotonic())
             response.message = json.dumps(dict(enabled=self.enabled, ready=response.success,
                 calibration_locked=self.calibration_locked, reason=self.wait_reason, dry_run=self.p['dry_run'],
+                calculation_backend=MAPPING_BACKEND,
                 mapping_parameters=self.p,
                 last_stop_reason=self.last_stop_reason,
                 input_health=self.input_health,commanded=self.command,

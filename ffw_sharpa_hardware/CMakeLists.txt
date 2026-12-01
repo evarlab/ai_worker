@@ -9,6 +9,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(ament_cmake REQUIRED)
 
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_feedback_validation test/test_feedback_validation.cpp)
+  target_include_directories(test_feedback_validation PRIVATE include)
+  add_test(NAME feedback_validation COMMAND test_feedback_validation)
+endif()
+
 # The SharpaWave SDK is proprietary and not redistributed: scripts/setup_sharpa.sh downloads the
 # pinned release into <repo>/third_party/sharpa-wave-sdk. Set SHARPA_WAVE_SDK_ROOT (CMake or
 # environment) to use another copy, e.g. /opt/sharpa-wave-sdk from the vendor's .deb.

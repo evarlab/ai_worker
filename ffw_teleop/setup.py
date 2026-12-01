@@ -1,5 +1,5 @@
 from glob import glob
-from setuptools import find_packages, setup
+from setuptools import Extension, find_packages, setup
 
 package_name = 'ffw_teleop'
 authors_info = [
@@ -13,6 +13,9 @@ setup(
     name=package_name,
     version='2.3.2',
     packages=find_packages(exclude=[]),
+    ext_modules=[Extension('ffw_teleop._contactglove_core',
+        ['native/contactglove_core.cpp'], language='c++',
+        extra_compile_args=['-std=c++17', '-O3'], optional=True)],
     package_data={'ffw_teleop': ['human_demo_web.html', 'mount_editor.html', 'pinch_editor.html',
         'mount_assets/*.json', 'mount_assets/models/*', 'mount_assets/vendor/*',
         'mount_assets/vendor/jsm/controls/*', 'mount_assets/vendor/jsm/loaders/*',

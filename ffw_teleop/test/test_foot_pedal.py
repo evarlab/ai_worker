@@ -56,11 +56,12 @@ def test_second_left_stops_during_start(actions):
     assert start in actions.interrupted
 
 
-def test_successful_start_toggles_stop(actions):
+def test_successful_start_toggles_stop(actions, monkeypatch):
     actions.press('teleop')
     actions.motion.returncode = 0
     actions.poll()
     assert actions.following
+    monkeypatch.setattr(actions, 'following_service', lambda:True)
     actions.press('teleop')
     assert actions.commands[-1][0] == ('stop_teleop.sh',)
 
@@ -176,3 +177,22 @@ def test_usb_reconnect_stops_and_requires_release_before_start(monkeypatch, tmp_
     assert events.count('teleop') == 1
     assert events.index('stop') < events.index('grab', events.index('grab')+1)
     assert events.count('close') == 2
+
+
+def test_left_resumes_after_watchdog_stopped_gates(actions):
+    actions.following = True  # Last start succeeded, then an external watchdog stopped it.
+    actions.press('teleop')
+    assert actions.commands[-1][0] == ('resume_teleop.sh',)
+
+
+def test_shutdown_stops_following_started_outside_pedal(actions, monkeypatch):
+    monkeypatch.setattr(actions, 'following_service', lambda:True)
+    monkeypatch.setattr(Process, 'wait', lambda self, timeout:0, raising=False)
+    actions.shutdown()
+    assert actions.commands[-1][0] == ('stop_teleop.sh',)
+
+
+def test_unknown_gate_state_never_starts_motion(actions, monkeypatch):
+    monkeypatch.setattr(actions, 'following_service', lambda:None)
+    actions.press('teleop')
+    assert actions.commands[-1][0] == ('stop_teleop.sh',)

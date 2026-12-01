@@ -166,6 +166,27 @@ configuration fault (0x0819) with the factory host IP still set to 192.168.10.24
 separate from the thumb joint-limit fault. No device/network/calibration parameters were
 changed to address that tactile fault.
 
+### Finger load protection and diagnostics
+
+The driver does not set a fingertip force (N) or per-joint torque (Nm) stop threshold.
+The hand firmware reports `0x0503: ERROR_TORQUE_LIMIT_EXCEEDED`; the driver then
+latches a hold for that entire hand. In normal coupled teleoperation, the finger
+bridge requires both hands to be healthy, so it stops sending targets to both hands.
+The `current_coeff` hardware parameter defaults to `0`, meaning **leave the device
+setting unchanged**, not zero current or zero torque. The SDK exposes a current
+coefficient but does not expose the numeric firmware torque threshold through this API.
+No protection thresholds or device settings were changed by the 2026-12-01 audit.
+
+After activation, `/diagnostics` includes `current_coeff_requested`,
+`current_coeff_at_activation`, and `collision_protection_at_activation`.
+These are an activation snapshot, not live monitoring of changes made by another
+SDK client. An unreadable current coefficient is `unknown`.
+The glove vibration deadband (0.6 N) and full-force value (5 N) only control
+vibration amplitude; they do not stop the robot.
+
+Incomplete or non-finite joint-position packets are immediately marked stale;
+their arrays are never indexed and an active hand latches a feedback-loss hold.
+
 `read()` and `write()` never return an error, because that would also stop the
 `joint_state_broadcaster` for the whole robot. Instead, the hand **holds**: no new targets are sent,
 so the hand stays at its last target. This happens when:

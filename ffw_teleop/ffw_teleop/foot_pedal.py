@@ -45,6 +45,7 @@ class PedalActions:
         self.record_stop = None
         self.following = False
         self.pending_home = False
+        self._following_status = None
         self.generation_file = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home()/'.cache')))/'ai_worker/stop-generation'
         self.generation = self.read_generation()
 
@@ -53,11 +54,16 @@ class PedalActions:
 
     def following_service(self):
         try:
-            return subprocess.run(['systemctl', '--user', 'is-active', '--quiet',
-                'contactglove-sharpa.service'], timeout=1., stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL).returncode == 0
-        except subprocess.TimeoutExpired:
-            return False
+            if self._following_status is None:
+                from .following_status import FollowingStatus
+                self._following_status = FollowingStatus()
+            state = self._following_status.query()
+            if state is None:
+                from .following_status import gates_confirmed_absent
+                return False if gates_confirmed_absent() else None
+            return state
+        except (ImportError, OSError, RuntimeError):
+            return None
 
     def launch(self, script, *args):
         logfile = self.log_dir/f'{datetime.now():%Y%m%d-%H%M%S-%f}-{Path(script).stem}.log'
@@ -91,7 +97,7 @@ class PedalActions:
             return
         self.poll()
         if action == 'teleop':
-            if self.motion is not None or self.following or self.following_service():
+            if self.motion is not None or self.following_service() is not False:
                 print('左ペダル: 腕・指の追従を停止します。', flush=True)
                 self.stop_motion()
             else:
@@ -142,7 +148,7 @@ class PedalActions:
         if self.dry_run:
             return
         pending = []
-        if self.motion is not None or self.following:
+        if self.motion is not None or self.following or self.following_service() is not False:
             self.interrupt(self.motion)
             pending.append(self.launch('stop_teleop.sh'))
         if self.record is not None or self.record_stop is not None:
@@ -152,6 +158,9 @@ class PedalActions:
                 process.wait(timeout=30.)
             except subprocess.TimeoutExpired:
                 print('終了応答がありません。各アクションのログを確認してください。', flush=True)
+        if self._following_status is not None:
+            self._following_status.close()
+            self._following_status = None
 
 
 class HumanPedalActions:

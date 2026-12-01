@@ -145,6 +145,8 @@ private:
   std::string fault_;
   bool stale_ = true;
   bool enabled_ = false;
+  double observed_current_coeff_ = std::numeric_limits<double>::quiet_NaN();
+  bool collision_protection_enabled_ = false;
   uint16_t last_sequence_ = 0;
   bool have_sequence_ = false;
   std::chrono::steady_clock::time_point last_feedback_;

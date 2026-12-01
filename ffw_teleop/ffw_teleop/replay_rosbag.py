@@ -44,7 +44,16 @@ def read_frames(bag):
     return frames
 
 
-def hardware_replay(session, bag, rate, domain):
+def first_pose_duration(groups, measured, first, minimum=5.):
+    duration = minimum
+    for names, _ in groups:
+        for name in names:
+            speed = .16 if name.startswith(('arm_l_joint', 'arm_r_joint')) else .75
+            duration = max(duration, 1.875*abs(first[name]-measured[name])/speed)
+    return duration
+
+
+def hardware_replay(session, bag, rate, domain, arms_and_fingers=False):
     """Only joint groups present in the recording; never replay base commands."""
     import rclpy
     from rclpy.action import ActionClient
@@ -52,6 +61,7 @@ def hardware_replay(session, bag, rate, domain):
     from rclpy.signals import SignalHandlerOptions
     from control_msgs.action import FollowJointTrajectory
     from sensor_msgs.msg import JointState
+    from diagnostic_msgs.msg import DiagnosticArray
     from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
     from builtin_interfaces.msg import Duration
     frames = read_frames(bag)
@@ -70,6 +80,17 @@ def hardware_replay(session, bag, rate, domain):
     goals = []
     futures = []
     feedback = [{}, 0.]
+    hand_health = {}
+    def diagnostics(message):
+        for status in message.status:
+            for side in ('left', 'right'):
+                if status.name == f'sharpa_wave: {side} hand':
+                    values = {v.key:v.value for v in status.values}
+                    level = int.from_bytes(status.level,'little') if isinstance(status.level,bytes) else int(status.level)
+                    hand_health[side] = (level == 0 and status.message == 'enabled' and
+                        values.get('ros2_control_active') == 'true' and values.get('motors_enabled') == 'true',
+                        time.monotonic(), status.message)
+    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, qos_profile_sensor_data)
     node.create_subscription(JointState, '/joint_states',
         lambda m: feedback.__setitem__(slice(None), [dict(zip(m.name, m.position)), time.monotonic()]),
         qos_profile_sensor_data)
@@ -93,6 +114,8 @@ def hardware_replay(session, bag, rate, domain):
         groups = []
         allowed = {'arm_l_controller', 'arm_r_controller', 'hand_l_controller',
                    'hand_r_controller', 'head_controller', 'lift_controller'}
+        if arms_and_fingers:
+            allowed -= {'head_controller', 'lift_controller'}
         for controller in controllers:
             if controller.name not in allowed:
                 continue
@@ -116,10 +139,25 @@ def hardware_replay(session, bag, rate, domain):
             groups.append((names, client))
         if not groups:
             raise RuntimeError('再生できる関節コントローラがありません')
+        if arms_and_fingers and len(groups) != 4:
+            raise RuntimeError('左右の腕・ハンドの4コントローラが必要です')
+        required_hands = [s for s in ('left','right')
+                          if any(any(n.startswith(s+'_') for n in names) for names,_ in groups)]
+        def hands_ready():
+            return all(s in hand_health and hand_health[s][0] and
+                       time.monotonic()-hand_health[s][1] <= 2.5 for s in required_hands)
+        deadline = time.monotonic()+3.
+        while not hands_ready() and not stopping[0] and time.monotonic()<deadline:
+            rclpy.spin_once(node, timeout_sec=.05)
+        if stopping[0] or not hands_ready():
+            raise RuntimeError('ハンドの正常な診断を確認できません。再生は開始しません')
         def duration(seconds):
             ns = int(seconds*1e9)
             return Duration(sec=ns//10**9, nanosec=ns%10**9)
-        # Shared future stamp synchronizes controllers; 5 seconds to first pose.
+        # Execute this node on the robot: its clock must match the controllers.
+        # Shared future stamp synchronizes controllers, with bounded initial travel.
+        initial_duration = first_pose_duration(groups, feedback[0], frames[0][1])
+        print(f'記録先頭へ約{initial_duration:.1f}秒で移動し、約{(frames[-1][0]-frames[0][0])/1e9/rate:.1f}秒再生します。', flush=True)
         stamp = node.get_clock().now().nanoseconds+2_000_000_000
         futures = []
         for names, client in groups:
@@ -127,10 +165,12 @@ def hardware_replay(session, bag, rate, domain):
             trajectory.header.stamp.sec = stamp//10**9
             trajectory.header.stamp.nanosec = stamp%10**9
             trajectory.points.append(JointTrajectoryPoint(positions=[feedback[0][n] for n in names],
-                time_from_start=duration(.1)))
-            for t, values in frames:
+                velocities=[0.]*len(names), accelerations=[0.]*len(names)))
+            for index, (t, values) in enumerate(frames):
                 trajectory.points.append(JointTrajectoryPoint(positions=[values[n] for n in names],
-                    time_from_start=duration(5.+(t-frames[0][0])/1e9/rate)))
+                    velocities=[0.]*len(names) if index == 0 else [],
+                    accelerations=[0.]*len(names) if index == 0 else [],
+                    time_from_start=duration(initial_duration+(t-frames[0][0])/1e9/rate)))
             futures.append(client.send_goal_async(FollowJointTrajectory.Goal(trajectory=trajectory)))
         for future in futures:
             handle = wait(future)
@@ -143,6 +183,8 @@ def hardware_replay(session, bag, rate, domain):
             rclpy.spin_once(node, timeout_sec=.05)
             if time.monotonic()-feedback[1] > 1.:
                 raise RuntimeError('実機フィードバックが途絶えました')
+            if not hands_ready():
+                raise RuntimeError('ハンドの保護停止・診断断を検出しました。再生を中断します')
             if any(f.done() and f.result().result.error_code != 0 for f in results):
                 raise RuntimeError('コントローラが軌跡を中断しました')
         if any(f.done() and f.result().result.error_code != 0 for f in results):
@@ -172,6 +214,7 @@ def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('session', type=Path, help='session.yamlのある記録フォルダ')
     parser.add_argument('--real', action='store_true', help='明示的に実機の関節を動かす')
+    parser.add_argument('--arms-and-fingers', action='store_true', help='腕・指だけを再生し、頭とliftは動かさない')
     parser.add_argument('--rate', type=float, default=1.)
     parser.add_argument('--domain', type=int, default=None)
     options = parser.parse_args(args)
@@ -183,7 +226,7 @@ def main(args=None):
         parser.error('記録が正常に完了していません')
     bag = session/'rosbag'
     if options.real:
-        hardware_replay(session, bag, options.rate, options.domain if options.domain is not None else 0)
+        hardware_replay(session, bag, options.rate, options.domain if options.domain is not None else 0, options.arms_and_fingers)
         return 0
     domain = options.domain if options.domain is not None else 94
     if domain in (0, 30):

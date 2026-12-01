@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "ffw_sharpa_hardware/sharpa_wave_system.hpp"
+#include "ffw_sharpa_hardware/feedback_validation.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -520,7 +521,7 @@ CallbackReturn SharpaWaveSystem::on_activate(const rclcpp_lifecycle::State &)
     return CallbackReturn::ERROR;
   }
   const sharpa::State state = hand_->get_states();
-  if (state.angles.size() != kHandDof) {
+  if (!valid_joint_positions(state.angles, kHandDof)) {
     RCLCPP_ERROR(get_logger(), "No joint feedback; not enabling the %s hand", side_.c_str());
     return CallbackReturn::ERROR;
   }
@@ -553,6 +554,10 @@ CallbackReturn SharpaWaveSystem::on_activate(const rclcpp_lifecycle::State &)
     set_command(joint.position_command, static_cast<double>(hold[joint.sdk_index]));
   }
   enabled_ = true;
+  const auto [current_error, current] = hand_->get_current_coeff();
+  observed_current_coeff_ = current_error.code == 0 && std::isfinite(current) ?
+    static_cast<double>(current) : std::numeric_limits<double>::quiet_NaN();
+  collision_protection_enabled_ = hand_->is_collision_protection_enabled();
   hold_reason_.clear();
   active_ = true;
   next_enable_check_ = Clock::now() + std::chrono::seconds(1);
@@ -599,7 +604,7 @@ return_type SharpaWaveSystem::read(const rclcpp::Time & time, const rclcpp::Dura
   }
   const auto now = Clock::now();
   const sharpa::State state = hand_->get_states();
-  const bool complete = state.angles.size() == kHandDof;
+  const bool complete = valid_joint_positions(state.angles, kHandDof);
   if (complete && (!have_sequence_ || state.sequence != last_sequence_)) {
     // The device numbers its feedback packets (uint16); count them to report the device rate.
     if (have_sequence_) {
@@ -609,7 +614,7 @@ return_type SharpaWaveSystem::read(const rclcpp::Time & time, const rclcpp::Dura
     have_sequence_ = true;
     last_feedback_ = now;
   }
-  stale_ = !have_sequence_ ||
+  stale_ = !complete || !have_sequence_ ||
     now - last_feedback_ > std::chrono::duration<double>(feedback_timeout_);
   const bool velocities = state.velocities.size() == kHandDof;
   const bool torques = state.torques.size() == kHandDof;
@@ -803,6 +808,11 @@ void SharpaWaveSystem::publish_diagnostics(const rclcpp::Time & time)
     value("device_status", hex(info.status.error_code)),
     value("device_feedback_hz", rate),
     value("speed_coeff", speed),
+    value("current_coeff_requested", std::to_string(current_coeff_)),
+    value("current_coeff_at_activation", std::isfinite(observed_current_coeff_) ?
+      std::to_string(observed_current_coeff_) : "unknown"),
+    value("collision_protection_at_activation", collision_protection_enabled_ ? "true" : "false"),
+    value("torque_stop_threshold_Nm", "device firmware setting; not exposed by this SDK"),
   };
   if (tactile_enabled_) {
     std::lock_guard<std::mutex> lock(tactile_mutex_);
