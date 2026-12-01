@@ -1,0 +1,117 @@
+started_at: '2026-11-20T09:15:43.617693+00:00'
+complete: true
+domain: 0
+selected:
+  joint_states: /joint_states
+  motor_interfaces: /dynamic_joint_states
+  robot_description: /robot_description
+  left/rgb: /camera_left/camera_left/color/image_rect_raw
+  left/depth: /camera_left/camera_left/depth/image_rect_raw
+  left/rgb_info: /camera_left/camera_left/color/camera_info
+  left/depth_info: /camera_left/camera_left/depth/camera_info
+  right/rgb: /camera_right/camera_right/color/image_rect_raw
+  right/depth: /camera_right/camera_right/depth/image_rect_raw
+  right/rgb_info: /camera_right/camera_right/color/camera_info
+  right/depth_info: /camera_right/camera_right/depth/camera_info
+  head/rgb: /zed/zed_node/rgb/image_rect_color
+  head/depth: /zed/zed_node/depth/depth_registered
+  head/rgb_info: /zed/zed_node/rgb/camera_info
+  head/depth_info: /zed/zed_node/depth/camera_info
+missing: []
+topics:
+- /ai_worker/battery/left/state
+- /ai_worker/battery/right/state
+- /arm_l_controller/controller_state
+- /arm_l_controller/joint_trajectory
+- /arm_r_controller/controller_state
+- /arm_r_controller/joint_trajectory
+- /camera_left/camera_left/color/camera_info
+- /camera_left/camera_left/color/image_rect_raw
+- /camera_left/camera_left/depth/camera_info
+- /camera_left/camera_left/depth/image_rect_raw
+- /camera_right/camera_right/color/camera_info
+- /camera_right/camera_right/color/image_rect_raw
+- /camera_right/camera_right/depth/camera_info
+- /camera_right/camera_right/depth/image_rect_raw
+- /diagnostics
+- /dynamic_joint_states
+- /ffw_base/dxl_state
+- /ffw_follower/dxl_state
+- /hand_l_controller/controller_state
+- /hand_l_controller/joint_trajectory
+- /hand_r_controller/controller_state
+- /hand_r_controller/joint_trajectory
+- /head_controller/controller_state
+- /head_controller/joint_trajectory
+- /joint_states
+- /lift_controller/controller_state
+- /lift_controller/joint_trajectory
+- /robot_description
+- /tf
+- /tf_static
+- /zed/zed_node/depth/camera_info
+- /zed/zed_node/depth/depth_registered
+- /zed/zed_node/rgb/camera_info
+- /zed/zed_node/rgb/image_rect_color
+image_streams:
+  /camera_left/camera_left/color/image_rect_raw:
+    encoding: rgb8
+    width: 424
+    height: 240
+    frame_id: camera_left_color_optical_frame
+  /camera_right/camera_right/color/image_rect_raw:
+    encoding: rgb8
+    width: 424
+    height: 240
+    frame_id: camera_right_color_optical_frame
+  /camera_left/camera_left/depth/image_rect_raw:
+    encoding: 16UC1
+    width: 480
+    height: 270
+    frame_id: camera_left_depth_optical_frame
+  /camera_right/camera_right/depth/image_rect_raw:
+    encoding: 16UC1
+    width: 480
+    height: 270
+    frame_id: camera_right_depth_optical_frame
+  /zed/zed_node/rgb/image_rect_color:
+    encoding: bgra8
+    width: 672
+    height: 376
+    frame_id: zed_left_camera_optical_frame
+  /zed/zed_node/depth/depth_registered:
+    encoding: 32FC1
+    width: 672
+    height: 376
+    frame_id: zed_left_camera_optical_frame
+current_source:
+  topic: /dynamic_joint_states
+  interface: Present Current
+  unit: driver-native values; not assumed to be amperes
+  names:
+  - dxl1
+  - dxl101
+  - dxl102
+  - dxl103
+  - dxl104
+  - dxl105
+  - dxl106
+  - dxl2
+  - dxl3
+  - dxl31
+  - dxl32
+  - dxl33
+  - dxl34
+  - dxl35
+  - dxl36
+  - dxl37
+  - dxl4
+  - dxl5
+  - dxl6
+  - dxl61
+  - dxl62
+  - dxl7
+  - dxl81
+note: JointState effort may be current/load for Dynamixel and torque for Sharpa; raw
+  interfaces are preserved.
+finished_at: '2026-11-20T09:16:31.695495+00:00'

@@ -1,0 +1,19 @@
+{
+  "trajectory": "/home/koki/.local/state/ai_worker/replays/20261120-091543-1795166143401308016/recorded_joints.npz",
+  "mode": "MuJoCo kinematic playback (mj_forward), not physics or policy execution",
+  "controlled_joints": 58,
+  "frames": 6461,
+  "duration_s": 83.17212038334083,
+  "initialization": {
+    "to_reference_s": 26.545830368878462,
+    "reference_hold_s": 0.5,
+    "to_first_frame_s": 9.546586366462364,
+    "record_start_s": 36.59241673534083,
+    "prefix_frames": 1808
+  },
+  "additional_model_limit_clamps": 0,
+  "contact_count_max": 21,
+  "max_scene_penetration_m": 0.00951257733228191,
+  "max_table_penetration_m": 0.0,
+  "note": "Scene includes cube, a 700 mm table and printed ArUco board; contacts include scene contacts and do not establish task success. Scene object placement is assumed; recorded RGB is not used as the simulation camera."
+}

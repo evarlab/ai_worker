@@ -535,3 +535,6 @@ doc/
 
 # Sharpa Wave SDK and hand descriptions (ffw_sharpa_hardware/scripts/setup_sharpa.sh)
 third_party/
+
+# Raw demonstration bags are published as GitHub Release assets.
+data/teleop/**/*.mcap
