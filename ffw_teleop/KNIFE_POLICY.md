@@ -240,6 +240,69 @@ ros2 launch ffw_bringup ffw_sg2_sharpa_follower_ai.launch.py ... right_hand_tact
 較正値は書かずにモデルの重力トルクで代用している。学習側で腕トルクを入力から外すか、
 摩擦込みのノイズで学習するのが根本対策。
 
+## 4b. 比較実験(提案手法とベースライン)
+
+提案手法だけの成功率では弱いので、同じ食材・同じ試行数でベースラインと比べる。
+
+| 条件 `KNIFE_CONDITION` | 中身 | 方策 |
+| --- | --- | --- |
+| `proposed` | 提案手法:腕の遅れ入り + 柄ランダム + depth 画像 | `knife_tall_lag_handle3_depth_student` |
+| `no_depth` | 深度なし版(他は同じ学習) | `knife_tall_lag_handle3_student` |
+| `no_lag` | 遅れなしで学習した方策 | 既定 `knife_slice_student_it3000`(`KNIFE_NO_LAG_EXPORT` で差し替え) |
+| `fixed` | 固定軌跡:方策なしで真下に押し切るだけ | `no_depth` と同じ版の制御器・握り・開始姿勢を使う |
+
+`fixed` は制御器のプリミティブにパラメータを固定で入れる(`--fixed-action 0.5,0,0,0.5`、`KNIFE_FIXED_ACTION` で変更可)。
+内訳は下降速度 0.5(約 2.8 cm/s)、ストロークなし、揺らしなし、横ずれなし。手首の補正は 0。
+指は握りの 0.3 s 後から、方策の指の型を全閉にした握り(`--fixed-grip closed`)にする。ライブラリの握り(`lib`)では、
+ループバックで 4 回中 3 回、握り直しの直後に包丁を落とした。下降の止め位置は方策と同じ(推定まな板面 −3 mm)、
+安全停止も同じ。厚さの指令は使わない(厚さは置き位置で決まる)ので、厚さ誤差は比べられない。
+
+**`no_lag` の注意**:遅れだけを変えた版は今はない。`it3000` は遅れのほかに次も違う。
+- 開始高さ:把持ライブラリが tall でないので、開始時の刃が低い。開始姿勢と lift も変わる。
+- 柄:ランダムにしていない。
+- 観測:腕トルクと皮膚が入っている。実機では腕トルクは重力トルクで代用し、皮膚は 0。
+
+そのため、結果は「遅れ」だけの効果とは言えない。きれいな比較には、学習側に handle3(depth なし)と
+同じ設定で `cmd_delay_s` なしの student を出してもらい、`KNIFE_NO_LAG_EXPORT=<ディレクトリ名>` で使う。
+
+### そろえるもの
+
+- 食材:同じ種類、同じ長さに切りそろえたもの。毎回新しい一切れを `plan` の位置・向きに置く。
+- 条件ごとに変えない設定:`thick_mm`、`board_top_floor`、`--edge-offset`、`--episode-length`。
+  握り直しをするかどうかも全条件でそろえる。
+- 順番:条件をラウンドごとにランダムに回す。包丁の切れ味・食材のロット・機体の状態の変化が、
+  特定の条件に偏らないようにする。
+- 試行数:条件あたり 10 回だと、90% 対 50% でも Fisher の正確検定で p = 0.14 にしかならない。
+  15 回で p = 0.05、20 回で p = 0.014。差を主張するなら条件あたり 15〜20 回。
+
+### 手順
+
+ROS ノードと RViz は起動したままにして、ランナーだけを条件ごとに入れ替える。ROS ノードが `plan` のエントリを覚えていて、
+`prepare` のときに新しいランナーへ渡す。把持ライブラリが違う版(`no_lag`)では、ランナーが拒否して
+`plan` のやり直しを求める。その場合は開始姿勢と lift が変わる。
+
+```bash
+# 端末 1:ROS ノード + RViz(ランナーなし)
+KNIFE_NO_RUNNER=1 ./knife_policy_real.sh
+# 試行の順番を作る(--block-size 5 で同じ条件を 5 回続ける = 入れ替えが減る。1 なら毎回入れ替え)
+python3 -m ffw_teleop.knife_trials plan --name cmp1 --trials 15 --block-size 5 --food cucumber --thick-mm 15
+python3 -m ffw_teleop.knife_trials next --name cmp1          # 次の条件を表示し、試行の開始時刻を記録
+# 端末 2:その条件のランナー(条件が変わるたびに Ctrl-C して起動し直す。オプションは全条件で同じに)
+KNIFE_CONDITION=proposed KNIFE_RUNNER_ONLY=1 ./knife_policy_real.sh --edge-offset 0.008 --episode-length 15
+# いつもどおり prepare → start(depth 版は機体で knife_depth_bridge も動かす)
+# 判定を記録(最新のエピソードログを条件名で探して、状態・深さ推定などを一緒に書く)
+python3 -m ffw_teleop.knife_trials record --name cmp1 --result success   # success / partial / fail [--note ...]
+python3 -m ffw_teleop.knife_trials summary --name cmp1                   # 条件ごとの成功率、95% CI、提案手法との p 値
+```
+
+判定の基準:
+- `success`:切片が完全に分かれた。
+- `partial`:刃は入ったが、つながっている。
+- `fail`:切れない、包丁が滑った・落ちた、途中で止まった。安全停止したかどうかはログの状態から別の列に残る。
+
+記録は `~/.local/state/ai_worker/knife_policy/trials/<name>.csv`。エピソードログの `meta` には `condition`、`fixed_action`、
+`thick`、`food`、`episode_length` が入る。
+
 ## 5. ループバック試験
 
 ```bash

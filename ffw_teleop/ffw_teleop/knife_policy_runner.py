@@ -70,11 +70,18 @@ class Runner:
     if self.meta["kind"] != "student":
       raise SystemExit(f"{export} is a {self.meta['kind']} policy; only a student runs on the robot")
     self.depth_groups = list(self.meta["depth"]["groups"]) if "depth" in self.meta else []
+    # fixed-trajectory baseline (--fixed-action): the controller's primitive with constant parameters
+    self.fixed = np.array([float(v) for v in args.fixed_action.split(",")]) if args.fixed_action else None
+    if self.fixed is not None:
+      self.depth_groups = []  # the baseline reads no images
+      print(f"FIXED-TRAJECTORY BASELINE: primitive parameters {self.fixed.tolist()} (no policy)", flush=True)
     self.depth = {}  # group -> (float32 metres [H, W], monotonic time received)
     self.m = patched_model(export / "scene.mjb", patch=not args.no_patch)
     self.kin = Kinematics(self.m, self.meta["arm_joints"], self.meta["hand_body"], prefix="hand/")
     self.ctrl = KnifeController(str(export), self.kin, sensor_noise=False, sensor_delay=True,
                                 ik_delay_steps=0, depth_source="estimate")
+    if self.fixed is not None and (len(self.fixed) != self.ctrl.na_cut or np.any((self.fixed < 0) | (self.fixed > 1))):
+      raise SystemExit(f"--fixed-action needs {self.ctrl.na_cut} values in [0, 1]")
     if args.edge_offset:
       # the real knife's edge relative to its handle differs from the training knife (2026-12-09: handle bottom
       # to edge 2.6 cm instead of 3.4 cm -> +0.008): edge points, the rocking pivot (tip) and the blade height
@@ -91,6 +98,8 @@ class Runner:
     lib_path = export / lib_name if (export / lib_name).exists() else sim_repo / "src/ffw_sharpa_rl" / lib_name
     self.lib = dict(np.load(lib_path))
     print(f"grasp library: {lib_path}", flush=True)
+    import hashlib  # identifies the library so that a plan (entry index) survives a runner restart
+    self.lib_id = f"{lib_name}:{hashlib.sha1(np.ascontiguousarray(self.lib['knife_pos']).tobytes()).hexdigest()[:12]}"
     rd = np.load(export / "robot_default.npz")
     self.default = {str(n): float(v) for n, v in zip(rd["names"], rd["q"])}
     m = self.m
@@ -409,6 +418,12 @@ class Runner:
     self.ctrl.reset(meas, H_p, H_q, meas["q_arm"].copy(), fc, fh, fyaw, thick, slice_s,
                     finger_limits=(self.f_lo, self.f_hi))
     self.H_p, self.H_q = H_p, H_q
+    if self.fixed is not None:  # baseline: constant primitive parameters from the start, no smoothing
+      n = len(self.fixed)
+      self.ctrl.par[:n] = self.fixed
+      self.ctrl.raw_cut[:n] = 2 * self.fixed - 1
+    self.thick_used = thick
+    self.food_used = food
     self.running, self.safety = True, None
     qf = meas["qpos_full"]
     self.head_q0 = [float(qf[self.qadr[n]]) for n in ("head_joint1", "head_joint2") if n in self.qadr]
@@ -444,7 +459,14 @@ class Runner:
                                                              "tactile": self.tactile_ok,
                                                              "depth_groups": self.depth_groups,
                                                              "head_q_start": getattr(self, "head_q0", None),
-                                                             "edge_offset": self.args.edge_offset}))
+                                                             "edge_offset": self.args.edge_offset,
+                                                             "condition": self.args.condition,
+                                                             "fixed_action": None if self.fixed is None
+                                                             else self.fixed.tolist(),
+                                                             "thick": getattr(self, "thick_used", None),
+                                                             "food": getattr(self, "food_used", None),
+                                                             "episode_length": self.args.episode_length
+                                                             or self.meta["episode_length_s"]}))
     print(f"saved {path}", flush=True)
 
   # ----------------------------------------------------------------- tick
@@ -487,9 +509,19 @@ class Runner:
           for g in self.depth_groups:
             self.log[f"img_{g}"].append(np.clip(self.depth[g][0] * 1000.0, 0, 65535).astype(np.uint16))
             self.log[f"img_{g}_age"].append(now_w - self.depth[g][1])
-        a, obs = self.ctrl.policy_step(meas)
-        self.log["obs"].append(obs)
-        self.log["action"].append(a)
+        if self.fixed is not None:  # fixed-trajectory baseline: no policy, straight press
+          self.ctrl.goal = np.zeros(6)
+          if self.args.fixed_grip == "closed":  # the policy's finger synergy fully closed, no residual
+            raw = np.zeros(23)
+            raw[0] = 1.0
+            self.ctrl.q_f_target = self.ctrl._finger_target(raw)
+          else:
+            self.ctrl.q_f_target = np.asarray(self.grip_target(self.k), float)
+          self.log["action"].append(np.concatenate([self.fixed, np.zeros(6)]))
+        else:
+          a, obs = self.ctrl.policy_step(meas)
+          self.log["obs"].append(obs)
+          self.log["action"].append(a)
       self.ctrl.dt = dt
       # IK linearisation point: the last command, not the measurement. In training the position
       # servo tracks within milliseconds (command ~= measurement); the real arm lags ~0.4 s (JTC +
@@ -627,10 +659,17 @@ class Runner:
     food = msg.get("food") or self.meas_raw.get("food") or self.food
     if cmd == "plan":
       rep = self.plan(meas, msg.get("entry"), float(msg.get("board_top_floor", 0.70)))
+      rep["lib_id"] = self.lib_id
       return self.reply({"type": "reply", "cmd": cmd, "ok": True, "message": json.dumps(rep), **rep})
     if cmd == "prepare":
       if food is None:
         return self.reply({"type": "reply", "cmd": cmd, "ok": False, "message": "no food estimate"})
+      if msg.get("entry") is not None and not self.planned:  # restarted runner (e.g. other condition)
+        if msg.get("lib_id") != self.lib_id:
+          return self.reply({"type": "reply", "cmd": cmd, "ok": False, "message":
+                             f"the plan used grasp library {msg.get('lib_id')}, this export {self.lib_id}: "
+                             "call plan again (the start pose / lift change)"})
+        self.k, self.planned = int(msg["entry"]), True
       if self.planned:
         rep = self.check_placement(meas, food)
       else:  # no plan (loopback): pick the entry from the food estimate
@@ -722,6 +761,13 @@ def main():
   ap.add_argument("--grace", type=float, default=0.3)
   ap.add_argument("--watchdog", type=float, default=0.2)
   ap.add_argument("--depth-timeout", type=float, default=0.5, help="stop when a depth image is older [s]")
+  ap.add_argument("--condition", default="", help="comparison label stored in each episode log")
+  ap.add_argument("--fixed-action", default="",
+                  help="baseline without the policy: constant primitive parameters in [0, 1] "
+                       "'speed,stroke,rock,lateral' (e.g. 0.5,0,0,0.5: straight press at ~2.8 cm/s, "
+                       "centred, no stroke / rocking); wrist residual 0, fingers per --fixed-grip")
+  ap.add_argument("--fixed-grip", default="closed", choices=["closed", "lib"],
+                  help="baseline fingers after the grasp phase: closed synergy or the library grip (+--grip-extra)")
   ap.add_argument("--calibration", default=str(Path.home() / ".config/ai_worker/knife_policy.json"))
   ap.add_argument("--no-patch", action="store_true", help="training kinematics (loopback test against the sim)")
   args = ap.parse_args()

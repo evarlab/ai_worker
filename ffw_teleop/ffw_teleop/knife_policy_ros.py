@@ -413,7 +413,9 @@ class KnifePolicyRos(Node):
     return res
 
   def srv_prepare(self, req, res):
-    r = self.call_runner("prepare")
+    plan = self.report if (self.report or {}).get("lib_id") else None
+    # the plan's entry goes along, so a runner restarted with another export (comparison runs) keeps it
+    r = self.call_runner("prepare", **({"entry": plan["entry"], "lib_id": plan["lib_id"]} if plan else {}))
     if r.get("ok"):
       self.prepare_report = r  # keep self.report (the plan: arm_q, lift_target)
       if not self.report:
