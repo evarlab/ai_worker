@@ -11,7 +11,7 @@ teleop_session_log "$@"
 SIM_REPO="${FFW_SHARPA_SIM:-$HOME/ffw_sharpa_sim}"
 VENV_PY="${KNIFE_POLICY_PYTHON:-$HOME/aiworker_mjlab/evarl_rl_mjlab/.venv/bin/python}"
 # Frozen copy of the policy (the learning side re-exports to the same deploy/ path)
-EXPORT="${KNIFE_POLICY_EXPORT:-$HOME/knife_policies/knife_slice_student_it3000}"
+EXPORT="${KNIFE_POLICY_EXPORT:-$HOME/knife_policies/knife_tall_lag_handle3_student}"
 [[ -f "$EXPORT/policy.pt" && -f "$EXPORT/meta.json" && -f "$EXPORT/scene.mjb" ]] || { echo "ポリシーがありません: $EXPORT"; exit 1; }
 if [[ -f "$EXPORT/SHA256SUMS" ]]; then (cd "$EXPORT" && sha256sum --quiet -c SHA256SUMS) || { echo "ポリシーのハッシュが一致しません: $EXPORT"; exit 1; }; fi
 echo "ポリシー: $EXPORT"

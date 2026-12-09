@@ -1,6 +1,6 @@
 # 包丁切断ポリシー 実機投入の引き継ぎ
 
-2026-11-30 時点。別の端末・別のエージェントがこの作業を続けるための資料。
+2026-12-09 時点。別の端末・別のエージェントがこの作業を続けるための資料。
 手順と試験結果の詳細は [ffw_teleop/KNIFE_POLICY.md](ffw_teleop/KNIFE_POLICY.md)。
 学習側の資料は別リポジトリ `basalte1199/ffw_sharpa_sim` の `docs/HANDOFF_knife_real_robot.md`。
 機材・通信・テレオペ全般は [HARDWARE_HANDOFF.md](HARDWARE_HANDOFF.md)。
@@ -9,14 +9,20 @@
 
 | 項目 | 状態 |
 | --- | --- |
-| 使っている方策 | student 3000 イテレーション(ffw_sharpa_sim 4d6d934、sim2sim 99%)。作業 PC の `~/knife_policies/knife_slice_student_it3000/` に固定コピー |
-| RViz での sim 再生 | 動作確認済み(`./knife_sim_rviz.sh`) |
-| 実機 | シャドーモード → 空中 → 机ありの空振り(仮想まな板を 5 cm 上)→ まな板の高さに合わせた空振り(当てる)まで実施。食材を実際に切る試験はまだ |
+| 使っている方策 | `knife_tall_lag_handle3_depth_student`(頭・手首の深度画像入力)と `knife_tall_lag_handle3_student`(食材位置を手入力)。作業 PC の `~/knife_policies/` に固定コピー(把持ライブラリ込み)。`knife_policy_real.sh` の既定は後者、depth 版は `KNIFE_POLICY_EXPORT` で指定 |
+| RViz での sim 再生 | 動作確認済み(`./knife_sim_rviz.sh --export <方策> --handle-scale 0`) |
+| 実機 | 2026-12-09:handle3(模擬包丁)と depth 版(模擬包丁 → 本物の包丁)で、空振り(仮想まな板 5 cm 上)とまな板の高さでの実行。**本物の包丁・depth 版・15 秒で食材を一応切れた**。それまでは 1500 / 3000 版で空振りまで |
 | 指先触覚 | ハンドドライバに追加済み、実機で動作(`right_hand_tactile:=true`)。座標系・接触点は未較正 |
 | 学習側 | 実機との差(腕の遅れ、皮膚触覚なし、腕トルク)を反映した再学習をユーザーが進めている(2026-11-30 時点) |
 
-まな板に当てた試験では、刃が当たったあとも下降指令が上限まで進み、包丁が手の中で 2〜3 cm 押し上げられた
-(中指の指先の力 +3〜7 N)。終了後も押し付けたまま保持していたので、毎回人が lift を上げて離していた。
+まな板に当てると、当たったあとも下降指令が上限まで進み、推定で 1〜2 cm 押し込む(包丁が手の中で押し上げられる・
+少し回る)。終了後も押し付けたまま保持するので、毎回人が lift を 3 cm 上げて離している。刃が当たった瞬間、
+人差し指の指先の力が 0 → 6 N に立ち上がっていた(板の検出の手がかり)。
+
+本物の包丁(2026-12-09)で分かったこと:柄の下端から刃の下端までが 2.6 cm(学習モデル 3.4 cm)→ `--edge-offset 0.008`。
+柄の形が違い、握ると親指だけに 9 N(模擬包丁は中指 2 N)。まな板では刃の根元側しか当たらない(方策は刃のモデル上
+根元と真ん中を同じ高さに保っているので、本物の刃の反りか、手の中での先端上がりの角度が原因)。押し込んだあと、
+刃が鉛直から少し傾いた。
 
 ## 2. 次にやること(優先順)
 
@@ -27,22 +33,49 @@
    - まずループバックで確かめる(sim にはまな板の反力センサ `board_knife_force` があるので真値と比べられる)。
 2. **終了・停止時に刃を持ち上げる**。今は実測位置で保持するだけなので、まな板に当たったまま終わると押し付けが続く。
    保持のあと、手を 2〜3 cm ゆっくり上へ逃がす。
-3. **新しい方策が来たら**:`~/knife_policies/<名前>/` に固定 → `meta.json` の `obs_terms` / `actions` を
+3. **切れたかどうかの判断を方策に学習させる**(学習側への提案)。今は学習でシミュレータの切れ込み深さで打ち切って
+   いるだけで、実機では時間いっぱい押し続ける。「切れた / 続ける」の出力を足し、teacher の真値(切れ込み・まな板の
+   反力)から student(触覚・`arm_cmd`・深度)に蒸留、切れたら刃を上げて止まるまでを報酬に入れる。
+4. **新しい方策が来たら**:`~/knife_policies/<名前>/` に固定 → `meta.json` の `obs_terms` / `actions` を
    今の版と比較(皮膚や腕トルクを外した版なら、ランナーの観測の組み立てを合わせる)→ 実機想定のループバック
    (下記)で 3000 版と比べる。
-4. 食材を置いて切る(柔らかいもの → 硬いもの)。食材の位置・サイズは当面手入力(`/knife_policy/food`)。
-5. 頭の ZED Mini の depth からまな板の平面と食材の塊を推定して、手入力をやめる。
+5. 食材を置いて切る(柔らかいもの → 硬いもの)。食材の位置・サイズは当面手入力(`/knife_policy/food`)。
+6. 頭の ZED Mini の depth からまな板の平面と食材の塊を推定して、手入力をやめる。
 
-実機想定のループバック(これまでの基準。3000 版は 62〜83% 成功、厚さ誤差 1〜1.5 cm):
+実機想定のループバック(handle3 は 96% / 3.9 mm、3000 版は 62〜83% / 1〜1.5 cm。詳細は KNIFE_POLICY.md §5):
 
 ```bash
 PY=~/aiworker_mjlab/evarl_rl_mjlab/.venv/bin/python; export PYTHONPATH=$PWD/ffw_teleop
 $PY -m ffw_teleop.knife_policy_runner --no-patch --viz-port 0 --calibration none --export <方策> --port 47701 &
 $PY -m ffw_teleop.knife_runner_loopback --export <方策> --port 47701 --episodes 24 --rate 100 \
-    --no-skin --arm-lag-tau 0.3 --latency-ms 100
+    --latency-ms 400 [--handle-scale 0]     # 学習と同じむだ時間 0.4 s。--arm-lag-tau 0.3 --latency-ms 100 も試す
 ```
 
-## 3. 実機で分かったこと(必ず読む)
+## 3. depth 版の動かし方(2026-12-09 に実機で動作)
+
+```bash
+# 機体(ai_worker コンテナ):カメラ。RealSense は USB の差し込み口で左右を割り当てる(rs_serial.yaml のシリアル番号は
+# 実物と違う)。ZED はインストール済み設定で depth_mode NONE なので、深度だけ有効にする上書きファイルを使う
+ros2 launch ffw_bringup camera.launch.py head_camera_type:=zed auto_assign_cameras:=true colorize_depth:=false \
+  ros_params_override_path:=/workspace/contactgrove_sharpa/zed_depth_override.yaml
+# 機体:深度ブリッジ(生の深度は 1 枚 ~1 MB で LAN を best effort で渡すと欠けるので、機体の上で 80x60 に描き直す)
+#   /workspace/contactgrove_sharpa/knife_depth/ に knife_depth_bridge.py・knife_kinematics.py・meta.json・URDF を置いてある
+PYTHONPATH=/workspace/contactgrove_sharpa/knife_depth/ffw_teleop python3 -m ffw_teleop.knife_depth_bridge \
+  --ros-args -p export:=/workspace/contactgrove_sharpa/knife_depth/export -p urdf:=/workspace/contactgrove_sharpa/knife_depth/robot.urdf
+# 頭を学習時の角度へ:head_joint1 0.68、head_joint2 -0.15(少し右下を見る。depth 版はこの角度が必須)
+# PC
+KNIFE_POLICY_EXPORT=~/knife_policies/knife_tall_lag_handle3_depth_student ./knife_policy_real.sh --edge-offset 0.008 --episode-length 15
+```
+
+- ブリッジは、実機の深度を 3 次元点に戻し、TF の `head_link2` / `arm_r_link7` に学習モデルのカメラ(meta の `depth.compiled`)を
+  置いて描き直す。実機の光学座標系はロボットの TF とつながっていないので、URDF の取り付け(`head_link2` →
+  `zed_left_camera_optical_frame`、`arm_r_link7` → `camera_right_link`)と RealSense の TF で組み立てている。
+  sim での検証:位置・画角の違うカメラからの描き直しで手首の誤差 中央値 1 mm、頭 5 mm(縁の見え隠れを除く)。
+- 実機の画像と学習時の画像の違い:頭の上半分に部屋(学習は机とロボットだけ)、机の大きさ・位置が違う、手首の有効画素が
+  57%(sim 97%)。それでも動作した。
+- ループバック(sim の深度を流す、`--depth-timeout 30`):模擬包丁と同じ柄 83%、柄ランダム 71%。
+
+## 4. 実機で分かったこと(必ず読む)
 
 - **実機 URDF の base_link は床面**(車輪半径 0.087 m)。学習の MJCF は base_link が床から 0.15 m。
   学習のまな板(world 0.85 m)は base_link から 0.70 m。`board_top_floor` には**刃が当たる面**
@@ -67,11 +100,21 @@ $PY -m ffw_teleop.knife_runner_loopback --export <方策> --port 47701 --episode
 - `pkill -f <パターン>` はそのコマンド自身のシェルにも一致して自分を殺す。PID ファイルか
   `ps ... | grep -v grep` で対象を絞る。
 
-## 4. この作業 PC にしかないもの
+- ネットワーク:PC と機体の往復 2.3 ms。腕自体の遅れ(約 0.4 s)に比べて無視できるので、方策は PC で動かしてよい。
+  ただし PC から機体の名前 `ffw-snpr48a1130.local` が解決できないことがある → `AI_WORKER_SSH_HOST=robotis@192.168.6.2`。
+- 握り(`hold_grip: lib` の版):ライブラリの指の角度をそのまま指令すると指先の力がほぼ 0 で、包丁が自重で回った。
+  曲げ関節を +0.15 rad(`--grip-extra`)閉じる。開始 0.3 s 後からは方策が指を最大まで閉じる。
+- 意図して仮想まな板を上げた空振りでは `prepare` が警告を出し `start` が拒否されるので、その 1 回だけ
+  `ros2 param set /knife_policy allow_placement_warnings true`。
+- 左手の指が範囲外に曲がったままだと `0x0501` が消えない(2026-12-09 は人差し指・薬指の DIP)。手で伸ばす。
+- 右手側の USB-LAN アダプターが、機体の起動直後に認識されていないことがあった(しばらくして認識)。
+
+## 5. この作業 PC にしかないもの
 
 | 場所 | 中身 |
 | --- | --- |
-| `~/knife_policies/knife_slice_student_it3000/` | 固定した方策(`SHA256SUMS` あり)。`knife_policy_real.sh` の既定 |
+| `~/knife_policies/knife_tall_lag_handle3_student/` | 固定した方策(把持ライブラリ・`SHA256SUMS` 込み)。`knife_policy_real.sh` の既定 |
+| `~/knife_policies/knife_tall_lag_student/`、`..._handle3_depth_student/`、`knife_slice_student_it3000/` | ほかの版 |
 | `~/knife_policies/knife_slice_student_it1500/` | 2026-11-29 昼に使った版(比較用) |
 | `~/ffw_sharpa_sim/` | 学習側リポジトリ(制御器 `src/ffw_sharpa_deploy/knife_controller.py`、把持ライブラリ、sim2sim) |
 | `~/aiworker_mjlab/evarl_rl_mjlab/.venv/` | mujoco + torch の Python 3.13 venv(ランナー・ループバック用。rclpy は入らない) |
@@ -82,7 +125,7 @@ $PY -m ffw_teleop.knife_runner_loopback --export <方策> --port 47701 --episode
 機体側の `ffw_sharpa_hardware`・xacro・launch は、このリポジトリの内容でビルド済み。ただし機体の launch ファイルは
 PC の版より古い(`startup_head_down` なし)ので、触覚の引数だけを当ててある。
 
-## 5. 実機を動かす最短手順
+## 6. 実機を動かす最短手順
 
 詳細と各サービスの意味は KNIFE_POLICY.md §3。
 
@@ -96,7 +139,7 @@ ros2 launch ffw_bringup ffw_sg2_sharpa_follower_ai.launch.py hands:=both init_po
 # knife_kinematics.path_clearance で確かめてから arm_{l,r}_controller の follow_joint_trajectory で送る
 # (2026-11-30 は対話中の一時スクリプトで実施。サービス化はまだ → §2 に追加してよい)
 S=/knife_policy
-ros2 param set $S board_top_floor 0.72
+ros2 param set $S board_top_floor 0.72   # handle3 / tall_lag ではエントリ 660、刃はまな板の 10.4 cm 上、lift −0.144
 ros2 service call $S/plan std_srvs/srv/Trigger
 ros2 service call $S/enable_commands std_srvs/srv/SetBool "{data: true}"
 ros2 service call $S/move_to_start std_srvs/srv/Trigger

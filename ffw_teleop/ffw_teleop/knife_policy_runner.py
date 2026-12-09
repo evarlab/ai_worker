@@ -37,6 +37,9 @@ import numpy as np
 from ffw_teleop.knife_kinematics import R_to_quat_wxyz, UrdfFK, quat_wxyz_to_R
 
 BASE_Z = 0.15  # MJCF world -> base_link
+t_wall_now = time.monotonic
+# finger_joints indices of the closing (flexion) joints: thumb MCP_FE / IP, MCP_FE / PIP / DIP of the others
+FLEX = [2, 4, 5, 7, 8, 9, 11, 12, 13, 15, 16, 18, 20, 21]
 ARM_BASE_X_URDF = -0.0199
 HAND_MOUNT_Z_URDF = -(0.072 + 0.0171 + 0.029)
 
@@ -66,11 +69,28 @@ class Runner:
     self.meta = json.loads((export / "meta.json").read_text())
     if self.meta["kind"] != "student":
       raise SystemExit(f"{export} is a {self.meta['kind']} policy; only a student runs on the robot")
+    self.depth_groups = list(self.meta["depth"]["groups"]) if "depth" in self.meta else []
+    self.depth = {}  # group -> (float32 metres [H, W], monotonic time received)
     self.m = patched_model(export / "scene.mjb", patch=not args.no_patch)
     self.kin = Kinematics(self.m, self.meta["arm_joints"], self.meta["hand_body"], prefix="hand/")
     self.ctrl = KnifeController(str(export), self.kin, sensor_noise=False, sensor_delay=True,
                                 ik_delay_steps=0, depth_source="estimate")
-    self.lib = dict(np.load(sim_repo / "src/ffw_sharpa_rl/knife_grasp_library.npz"))
+    if args.edge_offset:
+      # the real knife's edge relative to its handle differs from the training knife (2026-12-09: handle bottom
+      # to edge 2.6 cm instead of 3.4 cm -> +0.008): edge points, the rocking pivot (tip) and the blade height
+      # used by the descent limit, the depth estimate and the board check
+      self.ctrl.edge = self.ctrl.edge.copy()
+      self.ctrl.edge[:, 2] += args.edge_offset
+      self.ctrl.tip_local = np.asarray(self.ctrl.tip_local, float).copy()
+      self.ctrl.tip_local[2] += args.edge_offset
+      self.ctrl.blade_h -= 2 * args.edge_offset
+      print(f"knife edge offset {args.edge_offset * 1000:+.1f} mm (edge z {self.ctrl.edge[0, 2]:.4f} m in the knife frame)",
+            flush=True)
+    # grasp library of the export (e.g. knife_grasp_library_tall.npz: blade 8-15 cm above the board)
+    lib_name = self.meta.get("lib_file", "knife_grasp_library.npz")
+    lib_path = export / lib_name if (export / lib_name).exists() else sim_repo / "src/ffw_sharpa_rl" / lib_name
+    self.lib = dict(np.load(lib_path))
+    print(f"grasp library: {lib_path}", flush=True)
     rd = np.load(export / "robot_default.npz")
     self.default = {str(n): float(v) for n, v in zip(rd["names"], rd["q"])}
     m = self.m
@@ -95,7 +115,7 @@ class Runner:
       if ae:
         self.effort_cal = (np.array(ae["scale"], float), np.array(ae["offset"], float))
         print(f"arm effort calibration from {cal_path}: scale {np.round(self.effort_cal[0], 3)}", flush=True)
-    if self.effort_cal is None and args.arm_effort_scale <= 0:
+    if self.effort_cal is None and args.arm_effort_scale <= 0 and not self.meta.get("real_obs"):
       print("WARNING: arm torque observation = model gravity torque (no effort calibration); "
             "loopback: thickness error x2", flush=True)
     if not args.no_patch:
@@ -165,7 +185,7 @@ class Runner:
     d.qpos[m.jnt_qposadr[m.joint("hand/lift_joint").id]] = self.default.get("lift_joint", -0.15)
     self.mujoco.mj_kinematics(m, d)
     base = d.xpos[m.body("hand/arm_base_link").id].copy()
-    table_h = self.lib["knife_pos"][:, 2] - 0.07 - self.meta["knife"]["blade_h"] / 2
+    table_h = self.board_world(slice(None))
     return {"base": base, "knife": self.lib["knife_pos"] - base,
             "food_xy": self.lib["food_xy"] - base[:2], "board_z": table_h - base[2]}
 
@@ -221,12 +241,32 @@ class Runner:
     Rk, Rh = R_of(self.lib["knife_quat"][k]), R_of(self.lib["hand_quat"][k])
     return Rk.T @ (self.lib["hand_pos"][k] - self.lib["knife_pos"][k]), Rk.T @ Rh
 
+  def board_world(self, k):
+    """Board top of library entry k in the training MJCF world: the export's table_height, or (old
+    exports, EDGE_CLEAR library) 7 cm below the start blade edge."""
+    if "table_height" in self.meta:
+      return np.full(np.shape(self.lib["knife_pos"][k, 2]), float(self.meta["table_height"])) \
+        if not isinstance(k, (int, np.integer)) else float(self.meta["table_height"])
+    return self.lib["knife_pos"][k, 2] - 0.07 - self.meta["knife"]["blade_h"] / 2
+
+  def grip_target(self, k):
+    """Finger targets of the grasp: the settled library grasp for hold_grip='lib' exports (handle v3,
+    the grip the policy saw after hold_time), otherwise the closed synergy."""
+    if self.meta["cut"].get("hold_grip") == "lib" and k is not None:
+      # The library grasp is where the simulated fingers came to rest ON the handle: commanded as is,
+      # a position-controlled real hand barely touches it (fingertip forces ~0 N) and the knife rolled
+      # under its own weight (2026-12-09). Flex the closing joints a little further for a light squeeze.
+      q = np.asarray(self.lib["finger_q"][k], float).copy()
+      q[FLEX] += self.args.grip_extra
+      return [float(v) for v in np.clip(q, self.f_lo, self.f_hi)]
+    return list(self.meta["synergy_closed"])
+
   def _lib_food_in_knife(self, k):
     """Training placement relative to the start knife pose: board-top point under the food centre
     (knife frame) and the food yaw minus the knife yaw."""
     from ffw_sharpa_deploy.knife_controller import R_of
     Rk = R_of(self.lib["knife_quat"][k])
-    board = self.lib["knife_pos"][k][2] - 0.07 - self.meta["knife"]["blade_h"] / 2
+    board = self.board_world(k)
     p = np.array([*self.lib["food_xy"][k], board])
     kyaw = math.atan2(Rk[1, 0], Rk[0, 0])
     return Rk.T @ (p - self.lib["knife_pos"][k]), float(self.lib["food_yaw"][k] - kyaw)
@@ -266,8 +306,8 @@ class Runner:
       "food_yaw_deg": round(math.degrees(kyaw + dyaw), 1),  # food frame yaw (the "yaw" of the estimate)
       "food_long_axis_deg": round(math.degrees(kyaw + dyaw) + 90.0, 1),  # long axis = food frame y
       "knife_yaw_deg": round(math.degrees(kyaw), 1),
-      "edge_clearance_m": 0.07,
-      "fingers_closed": self.meta["synergy_closed"], "fingers_pre": self.meta["synergy_pre"],
+      "fingers_closed": self.grip_target(k), "fingers_pre": self.meta["synergy_pre"],
+      "edge_clearance_m": round(float(kp[2] + (self.ctrl.edge @ kR.T)[:, 2].min() - board_pt[2]), 3),
       "steps": ["move_to_start (no table yet)", f"set the lift to {lift_target:.3f}",
                 "place table / board / food: food centre at food_center_xy_base_link, long axis at "
                 "food_long_axis_deg (across the blade)", "publish the food estimate, then prepare"],
@@ -296,7 +336,7 @@ class Runner:
            "board_height_err_mm": round(float(err[2]), 1), "food_size_mm": (2 * fh * 1000).round(1).tolist(),
            "arm_from_start_pose_rad": round(q_err, 3),
            "arm_q": self.lib["arm_q"][k].tolist(),
-           "fingers_closed": self.meta["synergy_closed"], "fingers_pre": self.meta["synergy_pre"]}
+           "fingers_closed": self.grip_target(k), "fingers_pre": self.meta["synergy_pre"]}
     w = []
     # training spread: food 5-9 cm from the blade root along the blade, +-2.5 cm placement, yaw +-6 deg
     if np.linalg.norm(err[:2]) > 25:
@@ -329,7 +369,7 @@ class Runner:
       "board_height_err_mm": float((board_rel - self.lib_rel["board_z"][k]) * 1000),
       "food_size_mm": (2 * fh * 1000).round(1).tolist(),
       "arm_q": self.lib["arm_q"][k].tolist(),
-      "fingers_closed": self.meta["synergy_closed"],
+      "fingers_closed": self.grip_target(k),
       "fingers_pre": self.meta["synergy_pre"],
     }
     warn = []
@@ -344,8 +384,14 @@ class Runner:
     return k, report
 
   def start(self, meas, food, thick_mm, k=None):
-    if food is None:
+    if food is None and not self.depth_groups:
       return False, "no food estimate"
+    missing = [g for g in self.depth_groups if g not in self.depth or time.monotonic() - self.depth[g][1] > 0.5]
+    if missing:
+      return False, f"no recent depth images for {missing} (knife_depth_bridge running? cameras up?)"
+    if food is None:  # depth students do not read the food estimate; it only places the plan / checks
+      food = {"c": (self.ctrl.food_c - np.array([0, 0, BASE_Z])).tolist() if hasattr(self.ctrl, "food_c")
+              else [0.57, -0.25, 0.74], "h": [0.02, 0.06, 0.02], "yaw": 0.9}
     if k is None:
       k, _ = self.choose_entry(meas, food)
     self.k = k
@@ -392,6 +438,11 @@ class Runner:
 
   # ----------------------------------------------------------------- tick
   def tick(self, raw):
+    if raw.get("depth"):
+      import base64
+      for g, v in raw["depth"].items():
+        z = np.frombuffer(base64.b64decode(v["mm"]), np.uint16).reshape(v["shape"]).astype(np.float32) / 1000.0
+        self.depth[g] = (z, t_wall_now())
     meas = self.measure(raw)
     t = float(raw["t"])
     out = {"type": "targets", "running": self.running, "episode": self.episode, "status": self.status,
@@ -412,6 +463,14 @@ class Runner:
           meas["food_cam"] = (fc, fh)
         else:
           meas["food_cam"] = (self.ctrl.food_c, self.ctrl.food_h)
+        if self.depth_groups:
+          stale = [g for g in self.depth_groups if t_wall_now() - self.depth[g][1] > self.args.depth_timeout]
+          if stale:
+            self.stop(f"stopped: depth images stale ({stale})")
+            out.update(running=False, status=self.status, safety="depth stale")
+            self.send_viz(raw, meas, None)
+            return out
+          meas["depth"] = {g: self.depth[g][0] for g in self.depth_groups}
         a, obs = self.ctrl.policy_step(meas)
         self.log["obs"].append(obs)
         self.log["action"].append(a)
@@ -419,17 +478,29 @@ class Runner:
       # IK linearisation point: the last command, not the measurement. In training the position
       # servo tracks within milliseconds (command ~= measurement); the real arm lags ~0.4 s (JTC +
       # Dynamixel profile), so stepping from the measurement caps the motion at max_dq per tick.
-      if self.q_cmd is None or np.max(np.abs(self.q_cmd - meas["q_arm"])) > self.args.max_cmd_lead:
+      # Exports trained with the arm latency (meta wrist.cmd_delay_s) do this inside the controller
+      # (cmd_mode: it keeps q_cmd and shows the policy q_cmd - q_arm as "arm_cmd").
+      cmd_mode = getattr(self.ctrl, "cmd_mode", False)
+      if cmd_mode:
+        if np.max(np.abs(self.ctrl.q_cmd - meas["q_arm"])) > self.args.max_cmd_lead:
+          self.ctrl.q_cmd = meas["q_arm"].copy()
+        self.q_cmd = self.ctrl.q_cmd.copy()
+      elif self.q_cmd is None or np.max(np.abs(self.q_cmd - meas["q_arm"])) > self.args.max_cmd_lead:
         self.q_cmd = meas["q_arm"].copy()
-      meas_ik = dict(meas, q_arm=self.q_cmd) if self.args.ik_from_command else meas
+      meas_ik = dict(meas, q_arm=self.q_cmd) if (self.args.ik_from_command and not cmd_mode) else meas
       q_prev = self.q_cmd.copy()
       q_arm_t, q_f_t = self.ctrl.fast_tick(meas_ik)
+      t_ep = t - self.t_start
+      if t_ep <= self.meta["cut"].get("hold_time", 0.0):
+        q_f_t = np.asarray(self.grip_target(self.k))  # grasp phase: training ignored the finger actions
       # joint speed limit on the command (the real wrist reached 2.4 rad/s with a lagging arm)
       lim = self.args.max_joint_speed * dt
       step_raw = q_arm_t - q_prev
       q_arm_t = q_prev + np.clip(step_raw, -lim, lim)
       self.n_speed_clip += int(np.any(np.abs(step_raw) > lim))
       self.q_cmd = q_arm_t.copy()
+      if cmd_mode:  # the policy's arm_cmd observation must see what is actually sent
+        self.ctrl.q_cmd = q_arm_t.copy()
       hand_target = self.ctrl.hbuf[-1]
       self.safety = self.check(meas, q_arm_t, hand_target, t - self.t_start)
       lg = self.log
@@ -447,7 +518,7 @@ class Runner:
       lg["drop"].append(mt["drop"]); lg["edge_over_board"].append(mt["edge_over_board"])
       if self.safety:
         self.stop(f"stopped: {self.safety}")
-      elif t - self.t_start > self.meta["episode_length_s"]:
+      elif t - self.t_start > (self.args.episode_length or self.meta["episode_length_s"]):
         self.stop("timeout")
       else:
         out["arm"] = q_arm_t.tolist()
@@ -613,21 +684,28 @@ def main():
   ap.add_argument("--arm-effort-scale", type=float, default=0.0,
                   help="joint_states effort -> Nm for the arm; 0 (until calibrated) = model gravity torque")
   ap.add_argument("--finger-effort-scale", type=float, default=1.0, help="Sharpa effort (SDK torque) -> Nm")
-  ap.add_argument("--max-hand-error", type=float, default=0.06, help="horizontal / upward target error [m]")
+  ap.add_argument("--max-hand-error", type=float, default=0.09, help="horizontal / upward target error [m]")
   ap.add_argument("--max-hand-error-z", type=float, default=0.07, help="downward error beyond the descent lead [m]")
   ap.add_argument("--box-margin", type=float, default=0.02, help="margin of the cutting box [m]")
-  ap.add_argument("--max-joint-step", type=float, default=0.40,
+  ap.add_argument("--max-joint-step", type=float, default=0.50,
                   help="arm target vs measured [rad]; the real arm lags ~0.4 s behind the command")
-  ap.add_argument("--max-joint-speed", type=float, default=1.2, help="arm command speed limit [rad/s]")
+  ap.add_argument("--episode-length", type=float, default=0.0,
+                  help="episode length [s] (0 = the export's, 8 s; longer helps from the tall start height)")
+  ap.add_argument("--edge-offset", type=float, default=0.0,
+                  help="real knife edge higher (+) than the training knife's, in the knife frame [m]")
+  ap.add_argument("--grip-extra", type=float, default=0.15,
+                  help="hold_grip=lib exports: extra flexion of the closing finger joints over the library grasp [rad]")
+  ap.add_argument("--max-joint-speed", type=float, default=2.5, help="arm command speed limit [rad/s]")
   ap.add_argument("--max-measured-speed", type=float, default=1.8, help="stop above this measured arm joint speed [rad/s]")
   ap.add_argument("--ik-from-command", type=int, default=1, help="1: IK steps from the last command")
-  ap.add_argument("--max-cmd-lead", type=float, default=0.45, help="reset the IK base to the measurement beyond this [rad]")
+  ap.add_argument("--max-cmd-lead", type=float, default=0.55, help="reset the IK base to the measurement beyond this [rad]")
   ap.add_argument("--max-board-penetration", type=float, default=0.04,
                   help="estimated knife edge below the estimated board top [m]; nominal loopback runs reach "
                        "3.6 cm (in-hand rotation / slip and the food z estimate), the commanded descent itself "
                        "is capped 3 mm below the board by the primitive")
   ap.add_argument("--grace", type=float, default=0.3)
   ap.add_argument("--watchdog", type=float, default=0.2)
+  ap.add_argument("--depth-timeout", type=float, default=0.5, help="stop when a depth image is older [s]")
   ap.add_argument("--calibration", default=str(Path.home() / ".config/ai_worker/knife_policy.json"))
   ap.add_argument("--no-patch", action="store_true", help="training kinematics (loopback test against the sim)")
   args = ap.parse_args()

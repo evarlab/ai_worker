@@ -66,6 +66,7 @@ def main():
   ap.add_argument("--depth", default="estimate", choices=["estimate", "kerf"])
   ap.add_argument("--pause", type=float, default=1.5, help="seconds to hold the final frame")
   ap.add_argument("--seed", type=int, default=0)
+  ap.add_argument("--handle-scale", type=float, default=1.0, help="handle_rand exports: 0 = nominal handle")
   args = ap.parse_args()
 
   S, Kinematics, KnifeController, quat_wxyz = _import_sim(Path(args.sim_repo).expanduser())
@@ -121,6 +122,10 @@ def main():
                finger_limits=(w.f_lo, w.f_hi))
     mass = m.body_mass[w.knife_b]
     res, thick_at, board = "running", None, 0.0
+    hold = meta["cut"].get("hold_time", 0.0)
+    lag = meta["wrist"].get("cmd_delay_s")  # robot-side arm latency the export was trained with
+    nlag = 0 if not lag else int(round(w.rng.uniform(*lag) / dt))
+    qbuf = [d.ctrl[w.arm_a].copy()] * nlag
     t_next = time.monotonic()
     for k in range(T):
       meas = w.measure()
@@ -136,17 +141,27 @@ def main():
           meas = w.measure()
         q_arm_t, q_f_t = ctrl.fast_tick(meas)
         hand_target = ctrl.hbuf[-1]
+        if nlag:
+          qbuf.append(q_arm_t)
+          q_arm_t = qbuf.pop(0)
         d.ctrl[w.arm_a] = q_arm_t
+        if w.t <= hold and getattr(w, "grip_q0", None) is not None:  # grasp phase (handle v3)
+          kk = min(1.0, w.t / (0.6 * hold))
+          d.ctrl[w.f_a] = w.grip_q0 + kk * (w.grip_q1 - w.grip_q0)
+        if w.t <= hold:
+          qa_ = m.jnt_qposadr[w.knife_j]
+          d.qpos[qa_:qa_ + 3], d.qpos[qa_ + 3:qa_ + 7] = w.kp0, w.kq0
+          d.qvel[m.jnt_dofadr[w.knife_j]:m.jnt_dofadr[w.knife_j] + 6] = 0
         d.ctrl[w.f_a] = q_f_t
         F, Tq = w.cut_force()
-        wgt = max(0.0, 1 - w.t / 0.2)
+        wgt = 0.0 if w.t <= hold else max(0.0, 1 - (w.t - hold) / 0.2)
         d.xfrc_applied[w.knife_b, :3] = F + wgt * mass * np.array([0, 0, 9.81])
         d.xfrc_applied[w.knife_b, 3:] = Tq
         mujoco.mj_step(m, d)
         w.t += dt
       mujoco.mj_forward(m, d)
       board = float(np.linalg.norm(w.sens(w.s_board)))
-      if not w.ref_set and w.t > 0.1:
+      if not w.ref_set and w.t > hold + 0.1:
         w.ref_p, w.ref_R = w._knife_in_hand_raw()
         w.ref_set = True
       if w.in_food:

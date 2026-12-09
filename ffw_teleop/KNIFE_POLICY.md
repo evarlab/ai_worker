@@ -2,8 +2,11 @@
 
 学習側の引き継ぎ書は `~/ffw_sharpa_sim/docs/HANDOFF_knife_real_robot.md`。
 方策は学習側の `~/ffw_sharpa_sim/deploy/knife_slice_student/` を、版ごとに `~/knife_policies/` へ固定コピーして使う
-(学習側は同じパスに上書きで export するため)。現行は `~/knife_policies/knife_slice_student_it3000/`
-(3000 イテレーション、ffw_sharpa_sim 4d6d934、sim2sim 99%)。`knife_policy_real.sh` は起動時に
+(学習側は同じパスに上書きで export するため)。現行(2026-12-09〜)は `~/knife_policies/knife_tall_lag_handle3_student/`
+(腕の遅れ 0.3〜0.5 s・開始高さ 8〜15 cm・柄の形ランダムで学習、ffw_sharpa_sim 19ac325 以降)。
+ほかに `knife_tall_lag_student`(柄は模擬包丁の形のみ)、`knife_tall_lag_handle3_depth_student`(depth 画像入力、
+`knife_depth_bridge.py` 経由で対応、手順は KNIFE_HANDOFF.md §3)、旧版 `knife_slice_student_it3000` / `_it1500`。固定コピーには把持ライブラリ(`lib_file`)も入れ、
+ランナーはそちらを優先して読む。`knife_policy_real.sh` は起動時に
 `SHA256SUMS` を照合する。別の版は `KNIFE_POLICY_EXPORT=<ディレクトリ> ./knife_policy_real.sh`。
 
 新しい版の固定手順:
@@ -27,7 +30,8 @@ mjlab の venv(Python 3.13、mujoco + torch)では rclpy が動かないので�
 | `knife_policy_ros.py` | システム | `/joint_states`・食材推定・触覚 → runner、runner の目標 → 腕・手の軌道指令(有効時のみ) |
 | `knife_rviz_bridge.py` | システム | runner / sim の可視化フレーム → TF `knife_world`、包丁・食材・まな板・IK 目標のマーカー |
 | `knife_sim_stream.py` | venv | sim2sim の MuJoCo 世界で方策を実時間再生(RViz 確認用、実機なし) |
-| `knife_runner_loopback.py` | venv | sim を実機役にして runner を UDP 経由で検証 |
+| `knife_runner_loopback.py` | venv | sim を実機役にして runner を UDP 経由で検証(depth 版は sim の深度も流す) |
+| `knife_depth_bridge.py` | システム(機体上) | 実機の深度 → 学習モデルのカメラの 80×60 平面深度 → `/knife_policy/depth/{head,wrist}` |
 
 プロセス間は localhost の UDP(JSON)。runner は自分ではロボットと通信しない。
 
@@ -237,6 +241,36 @@ $PY -m ffw_teleop.knife_policy_runner --no-patch --viz-port 0 &
 $PY -m ffw_teleop.knife_runner_loopback --episodes 24 [--no-tactile | --no-skin] [--true-entry] \
     [--arm-lag-tau 0.3 --latency-ms 100]   # 実機の腕の遅れ(約 0.4 s)を再現
 ```
+
+### 2026-12-09:腕の遅れ入りで学習した版(tall_lag / handle3)
+
+新しい版は meta が変わった:`real_obs`(腕トルクと皮膚を観測から外し、`arm_cmd` = 指令 − 実測を追加)、
+`lib_file`(開始高さ 8〜15 cm の把持ライブラリ)、`table_height`、`wrist.cmd_delay_s`(学習時の腕の指令遅れ)、
+handle3 は `hold_time` 0.3 s と `hold_grip: lib`(開始 0.3 s は包丁を固定したまま指をライブラリの握りに閉じ直し、
+方策の指の出力は使わない)。ランナーの対応:
+
+- 制御器が `cmd_mode`(`cmd_delay_s` あり)のときは、IK の起点の差し替えをランナーでしない(制御器が自分の
+  `q_cmd` から進める)。速度制限後の指令を制御器の `q_cmd` に書き戻す(方策の `arm_cmd` 観測が送った値と一致する)。
+- `hold_time` の間は指を握りの目標に保つ。握りの目標(`grasp` サービス)は `hold_grip: lib` ならライブラリの指の角度。
+- まな板の高さは `table_height`、ライブラリは `lib_file`。`plan` は開始時の刃とまな板の距離(`edge_clearance_m`)も返す
+  (エントリ 660 で 10.4 cm、まな板 0.72 m なら lift −0.144)。
+- 遅れを前提に動く方策なので、安全停止の閾値を決め直した:水平差 9 cm、指令と実測の差 0.50 rad、IK の起点を実測に戻す
+  0.55 rad、指令の速度上限 2.5 rad/s(1.2 だと 20〜27% のステップで指令を削っていた)。実測速度の停止 1.8 rad/s、
+  作業範囲の箱、刃先とまな板は据え置き。
+
+ループバック(100 Hz、握り方はライブラリから推定、食材推定の誤差あり、安全停止あり、24 エピソード、指の遅れ 10 ms):
+
+| 方策 | 腕の遅れ | 切断成功 | 落とす | 厚さ誤差 平均 / p90 |
+| --- | --- | --- | --- | --- |
+| tall_lag | むだ時間 0.4 s | 96% | 0% | 5.8 / 8.7 mm |
+| tall_lag | 一次遅れ 0.3 s + 0.1 s | 83% | 0% | 5.7 / 12.5 mm |
+| handle3、柄は模擬包丁と同じ | むだ時間 0.4 s | 96% | 0% | 3.9 / 7.5 mm |
+| handle3、柄ランダム | むだ時間 0.4 s | 92% | 4% | 6.4 / 15.7 mm |
+| 3000 版(比較) | 一次遅れ 0.3 s + 0.1 s | 62% | 0% | 11.4 / 22.0 mm |
+
+学習側の sim2sim(tall_lag)はこの PC で 98% / 3.7 mm。ループバックで落ちていたのは、(1) 遅れなしの分布で決めた
+安全停止、(2) ループバックが指の指令にも腕と同じ遅れをかけていた(handle3 は 0.3 s で握り直す前提なので包丁を
+落とした。実機の指に腕のような遅れはない)。どちらも直した。
 
 ### 2026-11-29 夜:3000 イテレーション版、実機想定
 

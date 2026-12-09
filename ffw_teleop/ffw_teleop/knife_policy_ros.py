@@ -77,6 +77,7 @@ class KnifePolicyRos(Node):
     p("calibration_file", "~/.config/ai_worker/knife_policy.json")
     p("tactile_max_age", 0.2)
     p("runner_reply_timeout", 0.10)
+    p("allow_placement_warnings", False)  # e.g. a deliberate air swing with a raised virtual board
     self.feedback_timeout = float(self.get_parameter("feedback_timeout").value)
     self.reply_timeout = float(self.get_parameter("runner_reply_timeout").value)
     p("board_top_floor", 0.70)
@@ -122,6 +123,12 @@ class KnifePolicyRos(Node):
     from rclpy.qos import qos_profile_sensor_data
     self.create_subscription(Float32MultiArray, self.gp("tactile_topic"), self.on_hand_tactile,
                              qos_profile_sensor_data)
+    # depth-image students: 80 x 60 frames from knife_depth_bridge, forwarded when a new one arrives
+    from sensor_msgs.msg import Image
+    self.depth_new = {}
+    for key, group in (("head", "depth_head"), ("wrist", "depth_wrist")):
+      self.create_subscription(Image, f"/knife_policy/depth/{key}",
+                               lambda m, g=group: self.on_depth(g, m), qos_profile_sensor_data)
     loop = MutuallyExclusiveCallbackGroup()
     srv = ReentrantCallbackGroup()
     # Light on the GIL: measurements are sent from the /joint_states callback (no fast timer), the
@@ -232,6 +239,15 @@ class KnifePolicyRos(Node):
       ("" if self.tare_offset else " (not tared)")
     self.tactile = ({"tip_force": forces, "tip_pos": points, "skin": [0.0] * 11}, time.monotonic())
 
+  def on_depth(self, group, m):
+    import base64
+    import numpy as np
+    z = np.frombuffer(m.data, np.float32).reshape(m.height, m.width)
+    mm = np.clip(np.nan_to_num(z) * 1000.0, 0, 65535).astype(np.uint16)
+    with self.lock:
+      self.depth_new[group] = {"shape": [int(m.height), int(m.width)],
+                               "mm": base64.b64encode(mm.tobytes()).decode()}
+
   def food(self):
     if self.food_msg:
       return self.food_msg
@@ -280,7 +296,10 @@ class KnifePolicyRos(Node):
     now = time.monotonic()
     if now - self.food_cache_t > 0.5:  # parameters are slow to read
       self.food_cache, self.food_cache_t = self.food(), now
-    self.send({"type": "meas", "t": now, "joints": joints, "food": self.food_cache, "tactile": tac})
+    with self.lock:
+      depth, self.depth_new = (self.depth_new or None), {}
+    self.send({"type": "meas", "t": now, "joints": joints, "food": self.food_cache, "tactile": tac,
+               "depth": depth})
 
   def send(self, msg):
     self.sock.sendto(json.dumps(msg).encode(), self.runner)
@@ -491,7 +510,9 @@ class KnifePolicyRos(Node):
       res.success, res.message = False, "already running"
       return res
     pr = self.prepare_report
-    if pr is None or pr.get("warnings"):
+    if pr is not None and pr.get("warnings") and bool(self.gp("allow_placement_warnings")):
+      self.get_logger().warn("starting despite placement warnings: " + "; ".join(pr["warnings"]))
+    elif pr is None or pr.get("warnings"):
       res.success = False
       res.message = ("call ~/prepare first" if pr is None else
                      "placement check has warnings, not starting: " + "; ".join(pr["warnings"]))

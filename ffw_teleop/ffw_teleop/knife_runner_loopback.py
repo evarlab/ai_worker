@@ -27,7 +27,9 @@ def main():
   ap.add_argument("--port", type=int, default=47620)
   ap.add_argument("--episodes", type=int, default=10)
   ap.add_argument("--rate", type=float, default=100.0, help="measurement / command rate [Hz]")
-  ap.add_argument("--latency-ms", type=float, default=10.0, help="command latency [ms]")
+  ap.add_argument("--latency-ms", type=float, default=10.0, help="arm command latency [ms]")
+  ap.add_argument("--finger-latency-ms", type=float, default=10.0,
+                  help="finger command latency [ms] (the Sharpa hand has no arm-like lag; training: none)")
   ap.add_argument("--arm-lag-tau", type=float, default=0.0,
                   help="first-order lag of the arm targets [s] (real robot: ~0.3 s + 0.1 s latency ~ 0.4 s)")
   ap.add_argument("--no-tactile", action="store_true")
@@ -37,6 +39,8 @@ def main():
   ap.add_argument("--thick", type=float, default=None)
   ap.add_argument("--finger-strength", type=float, default=0.6)
   ap.add_argument("--seed", type=int, default=0)
+  ap.add_argument("--handle-scale", type=float, default=1.0,
+                  help="handle_rand exports: spread of the random handles (0 = nominal = the mock knife)")
   ap.add_argument("--true-entry", action="store_true",
                   help="give the runner the grasp-library entry the sim started from (exact in-hand pose)")
   args = ap.parse_args()
@@ -58,6 +62,7 @@ def main():
   dt = meta["dt_physics"]
   sub = max(1, int(round(1.0 / (args.rate * dt))))
   lat = int(round(args.latency_ms / 1000 / dt))
+  flat = int(round(args.finger_latency_ms / 1000 / dt))
   results = []
   clock = 0.0
 
@@ -81,7 +86,18 @@ def main():
         p_loc.append((Rb.T @ (w.sens(w.s_tip_p[i]) - pb)).tolist())
       tac = {"tip_force": f_loc, "tip_pos": p_loc,
              "skin": [0.0 if args.no_skin else float(np.linalg.norm(w.sens(s))) for s in w.s_skin]}
-    return {"type": "meas", "t": t, "joints": joints, "food": food, "tactile": tac}
+    msg = {"type": "meas", "t": t, "joints": joints, "food": food, "tactile": tac}
+    if w.dcam is not None and depth_due[0]:  # depth student: noisy sim frames, as training (every 2 policy steps)
+      import base64
+      mujoco.mj_forward(m, d)
+      w.dcam.render(d)
+      msg["depth"] = {g: {"shape": list(z.shape), "mm": base64.b64encode(
+        np.clip(z * 1000.0, 0, 65535).astype(np.uint16).tobytes()).decode()}
+        for g, z in w.dcam.observe(noise=True).items()}
+      depth_due[0] = False
+    return msg
+
+  depth_due = [True]
 
   def rpc(msg):
     sock.sendto(json.dumps(msg).encode(), addr)
@@ -92,6 +108,8 @@ def main():
 
   for ep in range(args.episodes):
     w.reset(only=args.food, thick=args.thick)
+    if w.dcam is not None:
+      depth_due[0] = True
     mass = m.body_mass[w.knife_b]
     rpc(packet(clock))
     rep = rpc({"type": "cmd", "cmd": "prepare"})
@@ -103,32 +121,40 @@ def main():
     if not st["ok"]:
       print("start failed:", st)
       return
-    pending = []  # (apply_tick, arm, fingers)
+    pending, fpending = [], []  # (apply_tick, arm, fingers): arm and finger latencies differ
     arm_goal = d.ctrl[w.arm_a].copy()
     arm_filt = arm_goal.copy()
     res, thick_at, k_tick = "timeout", None, 0
     n_ticks = int(meta["episode_length_s"] / dt)
     status = ""
     while k_tick < n_ticks:
+      if k_tick % 20 == 0:  # 40 ms of sim time
+        depth_due[0] = True
       if k_tick % sub == 0:
         out = rpc(packet(clock))
         status = out.get("status", "")
         if "arm" in out:
-          pending.append((k_tick + lat, out["arm"], out["fingers"]))
+          pending.append((k_tick + lat, out["arm"], None))
+          fpending.append((k_tick + flat, None, out["fingers"]))
         elif not out.get("running"):
           res = status
           break
       while pending and pending[0][0] <= k_tick:
-        _, qa, qf = pending.pop(0)
-        arm_goal = np.array(qa)
-        d.ctrl[w.f_a] = qf
+        arm_goal = np.array(pending.pop(0)[1])
+      while fpending and fpending[0][0] <= k_tick:
+        d.ctrl[w.f_a] = fpending.pop(0)[2]
       if args.arm_lag_tau > 0:
         arm_filt += min(1.0, dt / args.arm_lag_tau) * (arm_goal - arm_filt)
       else:
         arm_filt = arm_goal
       d.ctrl[w.arm_a] = arm_filt
+      hold = meta["cut"].get("hold_time", 0.0)
+      if w.t <= hold:  # grasp phase (handle v3): knife pinned at its start pose while the fingers close
+        qa_ = m.jnt_qposadr[w.knife_j]
+        d.qpos[qa_:qa_ + 3], d.qpos[qa_ + 3:qa_ + 7] = w.kp0, w.kq0
+        d.qvel[m.jnt_dofadr[w.knife_j]:m.jnt_dofadr[w.knife_j] + 6] = 0
       F, Tq = w.cut_force()
-      wgt = max(0.0, 1 - w.t / 0.2)
+      wgt = 0.0 if w.t <= hold else max(0.0, 1 - (w.t - hold) / 0.2)
       d.xfrc_applied[w.knife_b, :3] = F + wgt * mass * np.array([0, 0, 9.81])
       d.xfrc_applied[w.knife_b, 3:] = Tq
       mujoco.mj_step(m, d)
@@ -137,7 +163,7 @@ def main():
       k_tick += 1
       if k_tick % 10 == 0:
         mujoco.mj_forward(m, d)
-        if not w.ref_set and w.t > 0.1:
+        if not w.ref_set and w.t > meta["cut"].get("hold_time", 0.0) + 0.1:
           w.ref_p, w.ref_R = w._knife_in_hand_raw()
           w.ref_set = True
         if w.in_food:
