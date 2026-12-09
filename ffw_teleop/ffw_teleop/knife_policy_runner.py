@@ -410,6 +410,8 @@ class Runner:
                     finger_limits=(self.f_lo, self.f_hi))
     self.H_p, self.H_q = H_p, H_q
     self.running, self.safety = True, None
+    qf = meas["qpos_full"]
+    self.head_q0 = [float(qf[self.qadr[n]]) for n in ("head_joint1", "head_joint2") if n in self.qadr]
     self.q_cmd = None
     self.n_speed_clip = 0
     self.episode += 1
@@ -418,6 +420,12 @@ class Runner:
     self.log = {"t": [], "obs": [], "action": [], "q_arm": [], "q_arm_target": [], "q_f": [],
                 "q_f_target": [], "hand_p": [], "hand_target_p": [], "depth_est": [], "z_cmd": [],
                 "e_xy": [], "e_z": [], "disp": [], "drop": [], "edge_over_board": []}
+    # depth students: the 80x60 frames the policy saw at each policy step (uint16 mm, 0 = invalid) and their age
+    for g in self.depth_groups:
+      self.log[f"img_{g}"] = []
+      self.log[f"img_{g}_age"] = []
+    if self.depth_groups:
+      self.log["img_t"] = []
     return True, f"episode {self.episode}: entry {k}, thickness {thick * 1000:.1f} mm, slice side {slice_s:+.0f}"
 
   def stop(self, why):
@@ -433,7 +441,10 @@ class Runner:
     np.savez_compressed(path, **{k: np.array(v) for k, v in self.log.items()},
                         status=self.status, meta=json.dumps({"entry": self.k, "export": self.args.export,
                                                              "speed_clipped_ticks": getattr(self, "n_speed_clip", 0),
-                                                             "tactile": self.tactile_ok}))
+                                                             "tactile": self.tactile_ok,
+                                                             "depth_groups": self.depth_groups,
+                                                             "head_q_start": getattr(self, "head_q0", None),
+                                                             "edge_offset": self.args.edge_offset}))
     print(f"saved {path}", flush=True)
 
   # ----------------------------------------------------------------- tick
@@ -471,6 +482,11 @@ class Runner:
             self.send_viz(raw, meas, None)
             return out
           meas["depth"] = {g: self.depth[g][0] for g in self.depth_groups}
+          now_w = t_wall_now()
+          self.log["img_t"].append(t - self.t_start)
+          for g in self.depth_groups:
+            self.log[f"img_{g}"].append(np.clip(self.depth[g][0] * 1000.0, 0, 65535).astype(np.uint16))
+            self.log[f"img_{g}_age"].append(now_w - self.depth[g][1])
         a, obs = self.ctrl.policy_step(meas)
         self.log["obs"].append(obs)
         self.log["action"].append(a)

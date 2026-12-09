@@ -74,6 +74,8 @@ KNIFE_POLICY_EXPORT=~/knife_policies/knife_tall_lag_handle3_depth_student ./knif
 - 実機の画像と学習時の画像の違い:頭の上半分に部屋(学習は机とロボットだけ)、机の大きさ・位置が違う、手首の有効画素が
   57%(sim 97%)。それでも動作した。
 - ループバック(sim の深度を流す、`--depth-timeout 30`):模擬包丁と同じ柄 83%、柄ランダム 71%。
+- 方策が見た深度画像は、エピソードのログ(`episode_*.npz` の `img_depth_head` / `img_depth_wrist`)に記録される
+  (2026-12-09 以降。それ以前の実機の実行には画像が残っていない)。学習側で sim との差を調べるのに使う。
 
 ## 4. 実機で分かったこと(必ず読む)
 

@@ -167,7 +167,14 @@ ros2 topic echo $S/status
 閾値はループバック試験の正常時分布から決めた(下記)。
 
 ログ:`~/.local/state/ai_worker/knife_policy/episode_*.npz`(観測、行動、関節の目標と実測、
-手の目標と実測、深さ推定、安全指標)。
+手の目標と実測、深さ推定、安全指標)。depth 版では、方策が各ステップで見た深度画像も入る:
+`img_depth_head` / `img_depth_wrist`([ステップ, 60, 80] uint16 mm、0 = 欠損)、`img_t`(エピソード内の時刻)、
+`img_depth_*_age`(画像が届いてからの秒数)。`meta` に `depth_groups`、`head_q_start`(開始時の頭の角度)、
+`edge_offset`。生のカメラ画像(高解像度)が要るときは、機体で `record_rosbag.sh` を併用する。
+
+```python
+z = np.load("episode_....npz"); head = z["img_depth_head"] / 1000.0   # m、0 は欠損
+```
 
 ## 4. 実機の入力の対応状況
 
